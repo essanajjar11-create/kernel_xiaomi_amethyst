@@ -1,38 +1,55 @@
-From: Sina Kernel <noreply@github.com>
-Subject: [PATCH] sched: relocate sysvsem/sysvshm into ANDROID_KABI slots 6-8 for GKI 6.1
+From 79d1d4eacdbbb32b1be96c4678920ff7d5f9e192 Mon Sep 17 00:00:00 2001
+From: Nurdyansa <nurdyansa@gmail.com>
+Date: Tue, 8 Dec 2026 02:13:52 +0300
+Subject: [PATCH] sched: preserve GKI KMI for CONFIG_SYSVIPC via KABI slots 6-8
 
-Based on Droidspaces-OSS (ravindu644/Droidspaces-OSS):
-Documentation/resources/kernel-patches/GKI/below-kernel-6.12/001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch
-rebased for android14-6.1 (6.1.176).
+Prepare task_struct for enabling CONFIG_SYSVIPC=y (required by
+Droidspaces) without altering GKI 6.1.176 KMI layout or symbol CRCs:
+- Comment out the inline sysvsem (8 B) and sysvshm (16 B) fields at
+  their upstream position inside struct task_struct.
+- Place sysvsem in ANDROID_KABI_RESERVE(6) and sysvshm across
+  ANDROID_KABI_RESERVE(7..8) via ANDROID_KABI_USE / _ANDROID_KABI_REPLACE
+  (guarded by CONFIG_ANDROID_KABI_RESERVE for non-GKI safety).
 
-On android14-6.1, task_struct ANDROID_KABI slots 1-3 are already occupied
-(saved_state, dmabuf_info, user_dumpable), while slots 4-8 are free.
-Relocating struct sysv_sem (8B) into slot 6 and struct sysv_shm (16B) across
-slots 7-8 preserves the 4800-byte task_struct layout, offsets, alignment,
-and genksyms CRCs when CONFIG_SYSVIPC=y is enabled for Droidspaces containers.
+Slots 1-3 are already occupied in 6.1.176 (saved_state, dmabuf_info,
+user_dumpable); slots 4-8 are free. Under __GENKSYMS__, the macro
+expands back to android_kabi_reserved6..8 verbatim, keeping task_struct
+size (4800 B), alignment (8 B), offsets, and CRCs identical.
+
+Based on Droidspaces-OSS 001.GKI-below-6.12-fix_sysvipc_kabi_6_7_8.patch.
 ---
+ include/linux/sched.h | 16 ++++++++++++++--
+ 1 file changed, 14 insertions(+), 2 deletions(-)
+
 diff --git a/include/linux/sched.h b/include/linux/sched.h
+index 9f554573d..574f379bf 100644
 --- a/include/linux/sched.h
 +++ b/include/linux/sched.h
-@@ -1097,8 +1097,9 @@
+@@ -1097,8 +1097,9 @@ struct task_struct {
  	struct nameidata		*nameidata;
  
  #ifdef CONFIG_SYSVIPC
 -	struct sysv_sem			sysvsem;
 -	struct sysv_shm			sysvshm;
-+	/* Moved to android_kabi_reserved6..8 below to preserve GKI 6.1 task_struct KMI */
-+	/* struct sysv_sem			sysvsem; */
-+	/* struct sysv_shm			sysvshm; */
++	/* Moved to ANDROID_KABI_RESERVE(6..8) below to preserve GKI KMI. */
++	/* struct sysv_sem		sysvsem; */
++	/* struct sysv_shm		sysvshm; */
  #endif
  #ifdef CONFIG_DETECT_HUNG_TASK
  	unsigned long			last_switch_count;
-@@ -1556,9 +1557,14 @@
+@@ -1556,9 +1557,20 @@ struct task_struct {
  		});
  	ANDROID_KABI_RESERVE(4);
  	ANDROID_KABI_RESERVE(5);
 +#ifdef CONFIG_SYSVIPC
++#ifdef CONFIG_ANDROID_KABI_RESERVE
 +	ANDROID_KABI_USE(6, struct sysv_sem sysvsem);
-+	_ANDROID_KABI_REPLACE(ANDROID_KABI_RESERVE(7); ANDROID_KABI_RESERVE(8), struct sysv_shm sysvshm);
++	_ANDROID_KABI_REPLACE(ANDROID_KABI_RESERVE(7); ANDROID_KABI_RESERVE(8),
++			      struct sysv_shm sysvshm);
++#else
++	struct sysv_sem			sysvsem;
++	struct sysv_shm			sysvshm;
++#endif
 +#else
  	ANDROID_KABI_RESERVE(6);
  	ANDROID_KABI_RESERVE(7);
@@ -41,3 +58,6 @@ diff --git a/include/linux/sched.h b/include/linux/sched.h
  
  	/*
  	 * New fields for task_struct should be added above here, so that
+-- 
+2.56.1
+
