@@ -293,7 +293,7 @@ extern s64 cpuidle_governor_latency_req(unsigned int cpu);
 		return idx;						\
 	}								\
 									\
-	if (!is_retention)						\
+	if (!__ret && !is_retention)					\
 		__ret =  cpu_pm_enter();				\
 	if (!__ret) {							\
 		__ret = low_level_idle_enter(state);			\
