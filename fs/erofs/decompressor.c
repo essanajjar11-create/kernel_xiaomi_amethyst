@@ -240,12 +240,40 @@ static int z_erofs_lz4_decompress_mem(struct z_erofs_lz4_decompress_ctx *ctx,
 
 	out = dst + rq->pageofs_out;
 	/* legacy format could compress extra data in a pcluster. */
+#if defined(CONFIG_ARM64) && defined(CONFIG_KERNEL_MODE_NEON)
+	/*
+	 * Use the ARM64 NEON fast path only when src and dst are disjoint
+	 * (maptype != 3). In-place pclusters (maptype == 3) only guarantee
+	 * LZ4_DECOMPRESS_INPLACE_MARGIN (48 B for 4 KB), while
+	 * _lz4_decompress_asm's paired stp q0, q1 can overshoot dst by up
+	 * to 62 bytes and clobber unread compressed input.
+	 */
+	if (maptype != 3) {
+		if (rq->partial_decoding || !support_0padding)
+			ret = LZ4_arm64_decompress_safe_partial(
+					src + inputmargin, out,
+					rq->inputsize, rq->outputsize, false);
+		else
+			ret = LZ4_arm64_decompress_safe(src + inputmargin, out,
+					rq->inputsize, rq->outputsize, false);
+	} else {
+		if (rq->partial_decoding || !support_0padding)
+			ret = LZ4_decompress_safe_partial(src + inputmargin,
+					out, rq->inputsize, rq->outputsize,
+					rq->outputsize);
+		else
+			ret = LZ4_decompress_safe(src + inputmargin, out,
+						  rq->inputsize,
+						  rq->outputsize);
+	}
+#else
 	if (rq->partial_decoding || !support_0padding)
 		ret = LZ4_decompress_safe_partial(src + inputmargin, out,
 				rq->inputsize, rq->outputsize, rq->outputsize);
 	else
 		ret = LZ4_decompress_safe(src + inputmargin, out,
 					  rq->inputsize, rq->outputsize);
+#endif
 
 	if (ret != rq->outputsize) {
 		erofs_err(rq->sb, "failed to decompress %d in[%u, %u] out[%u]",
