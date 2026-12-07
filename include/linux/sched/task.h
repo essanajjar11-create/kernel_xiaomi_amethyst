@@ -237,9 +237,11 @@ static inline bool task_is_booster(struct task_struct *tsk)
 	char comm[TASK_COMM_LEN];
 
 	get_task_comm(comm, tsk);
-	return !strcmp(comm, "init") || 
-		   !strcmp(comm, "NodeLooperThrea") ||
-	       !strcmp(comm, "init.qcom.post_");
+	return !strcmp(comm, "init") ||
+	       !strcmp(comm, "NodeLooperThrea") ||
+	       !strcmp(comm, "init.qcom.post_") ||
+	       !strcmp(comm, "init.kernel.pos") ||
+	       !strcmp(comm, "system_perf_ini");
 }
 
 #endif /* _LINUX_SCHED_TASK_H */
