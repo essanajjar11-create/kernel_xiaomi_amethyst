@@ -1,11 +1,11 @@
-### AnyKernel3 Ramdisk Mod Script - BluedMC @VER@ for Redmi Note 14 Pro+ 5G (amethyst)
+### AnyKernel3 Ramdisk Mod Script - Sina Kernel @VER@ for Redmi Note 14 Pro+ 5G (amethyst)
 ### kernel: @REL@
 ## osm0sis @ xda-developers; arm64 tools from WildKernels/AnyKernel3 (gki-2.0):
 ## SM7635 cores (Cortex-A720/A520) are AArch64-only, so upstream's 32-bit busybox cannot run.
 
 ### AnyKernel setup
 properties() { '
-kernel.string=BluedMC @VER@ (amethyst, android14-6.1 GKI, KernelSU-Next + SUSFS)
+kernel.string=Sina Kernel @VER@ (amethyst, android14-6.1 GKI, KernelSU-Next + SUSFS)
 do.devicecheck=0
 do.modules=0
 do.systemless=0
@@ -54,7 +54,7 @@ case "$(uname -r 2>/dev/null || cat /proc/sys/kernel/osrelease)" in
   *) abort "Running kernel $(uname -r) is not android14-6.1 GKI. Aborting...";;
 esac
 
-ui_print " " "Installing BluedMC @VER@"
+ui_print " " "Installing Sina Kernel @VER@"
 ui_print "  @REL@"
 
 split_boot

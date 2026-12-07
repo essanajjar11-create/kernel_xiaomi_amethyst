@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# bluedmc_features.sh - BluedMC kernel for amethyst: one git commit per feature on top of TechAmethyst v1.2
+# sina_features.sh - Sina Kernel for amethyst: one git commit per feature on top of TechAmethyst base
 #
 # Base: TechAmethyst v1.2 = android14-6.1-2025-06_r17 (6.1.138, stock sublevel; 6.1.172/v1.3 flickers on HyperOS) + KernelSU-Next + SUSFS + BBR + NTFS3
 #       + wakelock blocker + -mtune=cortex-a720.  https://github.com/TheTechGuy69/techamethyst-kernel (tag v1.2)
-# BluedMC adds (each its own commit, each KMI-gated against the stock .ko files before it is kept):
-#   brand    -BluedMC-<ver> version string, /sys/kernel/bluedmc/{version,features}
+# Sina Kernel adds (each its own commit, each KMI-gated against the stock .ko files before it is kept):
+#   brand    -Sina-<ver> version string, /sys/kernel/sina/{version,features}
 #   misc     tmpfs xattr + POSIX ACL
 #   net      IP sets, xt_set/addrtype/recent/LOG, REJECT/MASQUERADE v6, CAKE, TTL/HL, connmark,
 #            BIC/Westwood/HTCP built in (WildKernels networking set; WireGuard already =y in GKI)
@@ -26,17 +26,17 @@
 #            AFDO_SUFFIX=1 adds -afdo to the version for test builds), see docs/AUTOFDO.md
 # opt-in (not in "all"):
 #   lean     drop some runtime hardening defaults for speed (init_on_alloc, kstack offset randomisation, KFENCE)
-#   version  re-brand an existing BluedMC tree to $BMC_VER
+#   version  re-brand an existing Sina Kernel tree to $SINA_VER
 #
-# usage: bluedmc_features.sh <stage>...      stages run in the order given; "all" = every stage in order
-# env:   TOP (Kleaf workspace, default ~/AmethystGKI/ws)  BMC_VER (default v1.0)
+# usage: sina_features.sh <stage>...      stages run in the order given; "all" = every stage in order
+# env:   TOP (Kleaf workspace, default ~/SinaKernel/ws)  SINA_VER (default v1.0)  BRAND (default Sina)
 #        KP  (WildKernels/kernel_patches checkout)  BBG_REF (Baseband-guard commit, default pinned)
 set -euo pipefail
 
-TOP=${TOP:-$HOME/AmethystGKI/ws}
+TOP=${TOP:-$HOME/SinaKernel/ws}
 C=$TOP/common
-BMC_VER=${BMC_VER:-v1.0}
-BRAND=BluedMC
+SINA_VER=${SINA_VER:-v1.0}
+BRAND=${BRAND:-Sina}
 KP=${KP:-$TOP/../kernel_patches}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 KP_REPO=${KP_REPO:-https://github.com/WildKernels/kernel_patches}
@@ -51,7 +51,7 @@ SUKI_VERSION=${SUKI_VERSION:-30007}; SUKI_TAG=${SUKI_TAG:-v3.0.0}  # upstream fo
 DEFC=$C/arch/arm64/configs/gki_defconfig
 ALL_STAGES=(brand misc net cifs ntsync bbg bbrv3 perf opt lz4 clang18 clang20 ksun fqcodel autofdo)   # + opt-in: lean, version
 
-say(){ printf '\n\033[1;36m[BluedMC] %s\033[0m\n' "$*"; }
+say(){ printf '\n\033[1;36m[%s] %s\033[0m\n' "$BRAND" "$*"; }
 die(){ printf '\n\033[1;31m[ERROR] %s\033[0m\n' "$*"; exit 1; }
 [ -e "$C/.git" ] || die "no kernel git at $C"
 
@@ -61,7 +61,7 @@ setcfg(){   # setcfg CONFIG_X y|n|"value"
   sed -i "/^$k=/d; /^# $k is not set/d" "$DEFC"
   echo "$line" >> "$DEFC"
 }
-commit(){ git -C "$C" add -A; git -C "$C" -c user.name="${GIT_AUTHOR_NAME:-BluedMC}" -c user.email="${GIT_AUTHOR_EMAIL:-bluedmc@users.noreply.github.com}" commit -qm "$1"; say "committed: $(git -C "$C" log -1 --format='%h %s')"; }
+commit(){ git -C "$C" add -A; git -C "$C" commit -qm "$1"; say "committed: $(git -C "$C" log -1 --format='%h %s')"; }
 kp(){ [ -d "$KP/.git" ] || git clone -q --depth 1 "$KP_REPO" "$KP"; }
 apply(){    # apply <patch> : must apply cleanly (no fuzz > default, no rejects)
   ( cd "$C" && patch -p1 --forward --no-backup-if-mismatch < "$1" ) || die "patch failed: $1"
@@ -71,29 +71,29 @@ apply(){    # apply <patch> : must apply cleanly (no fuzz > default, no rejects)
 
 # ------------------------------------------------------------------------------------------------ brand
 stage_brand(){
-  say "brand: -$BRAND-$BMC_VER"
+  say "brand: -$BRAND-$SINA_VER"
   grep -qE '^echo "\$res-TechAmethyst-v[0-9.]+"$' "$C/scripts/setlocalversion" || die "setlocalversion: TechAmethyst suffix not found"
-  sed -i -E "s/^echo \"\\\$res-TechAmethyst-v[0-9.]+\"\$/echo \"\$res-$BRAND-$BMC_VER\"/" "$C/scripts/setlocalversion"
-  git -C "$C" mv kernel/techamethyst.c kernel/bluedmc.c
-  sed -i 's/^obj-y += techamethyst.o$/obj-y += bluedmc.o/' "$C/kernel/Makefile"
-  python3 - "$C/kernel/bluedmc.c" "$BRAND $BMC_VER" <<'PY'
+  sed -i -E "s/^echo \"\\\$res-TechAmethyst-v[0-9.]+\"\$/echo \"\$res-$BRAND-$SINA_VER\"/" "$C/scripts/setlocalversion"
+  git -C "$C" mv kernel/techamethyst.c kernel/sina.c
+  sed -i 's/^obj-y += techamethyst.o$/obj-y += sina.o/' "$C/kernel/Makefile"
+  python3 - "$C/kernel/sina.c" "Sina Kernel $SINA_VER" <<'PY'
 import sys, re
 p, ver = sys.argv[1], sys.argv[2]
 s = open(p).read()
 s = s.replace("/* TechAmethyst status node: /sys/kernel/techamethyst/{version,features} */",
-              "/* BluedMC status node: /sys/kernel/bluedmc/{version,features} (based on TechAmethyst) */")
+              "/* Sina Kernel status node: /sys/kernel/sina/{version,features} (based on TechAmethyst) */")
 s = re.sub(r'"TechAmethyst v[0-9.]+"', '"%s"' % ver, s)
-# features string is regenerated by update_features(); keep a placeholder marker
-s = re.sub(r'return sysfs_emit\(buf, "%s\\n", "ksu=[^"]*"\);', lambda m: r'return sysfs_emit(buf, "%s\n", BLUEDMC_FEATURES);', s)
-s = s.replace('kobject_create_and_add("techamethyst", kernel_kobj)', 'kobject_create_and_add("bluedmc", kernel_kobj)')
-s = s.replace("techamethyst_init", "bluedmc_init")
-s = s.replace("#include <linux/sysfs.h>\n", '#include <linux/sysfs.h>\n\n#define BLUEDMC_FEATURES "ksu susfs bbr ntfs3 wlblock tune"\n', 1)
+# features string is regenerated by add_feature(); keep a placeholder marker
+s = re.sub(r'return sysfs_emit\(buf, "%s\\n", "ksu=[^"]*"\);', lambda m: r'return sysfs_emit(buf, "%s\n", SINA_FEATURES);', s)
+s = s.replace('kobject_create_and_add("techamethyst", kernel_kobj)', 'kobject_create_and_add("sina", kernel_kobj)')
+s = s.replace("techamethyst_init", "sina_init")
+s = s.replace("#include <linux/sysfs.h>\n", '#include <linux/sysfs.h>\n\n#define SINA_FEATURES "ksu susfs bbr ntfs3 wlblock tune"\n', 1)
 open(p, "w").write(s)
 PY
-  grep -q 'BLUEDMC_FEATURES);' "$C/kernel/bluedmc.c" || die "status node rewrite failed"
-  commit "$BRAND: brand -$BRAND-$BMC_VER, /sys/kernel/bluedmc status node"
+  grep -q 'SINA_FEATURES);' "$C/kernel/sina.c" || die "status node rewrite failed"
+  commit "$BRAND: brand -$BRAND-$SINA_VER, /sys/kernel/sina status node"
 }
-add_feature(){ sed -i "s/^#define BLUEDMC_FEATURES \"\(.*\)\"$/#define BLUEDMC_FEATURES \"\1 $1\"/" "$C/kernel/bluedmc.c"; }
+add_feature(){ sed -i "s/^#define SINA_FEATURES \"\(.*\)\"$/#define SINA_FEATURES \"\1 $1\"/" "$C/kernel/sina.c"; }
 
 # ------------------------------------------------------------------------------------------------ misc
 stage_misc(){
@@ -237,7 +237,7 @@ import sys
 p = sys.argv[1]; s = open(p).read()
 old = "# TechAmethyst: tune instruction scheduling for SM7635 (Cortex-A720 + A520); ISA unchanged\nKBUILD_CFLAGS += $(call cc-option,-mtune=cortex-a720)\n"
 if old not in s: sys.exit("TechAmethyst tune block not found")
-new = ("# BluedMC: SM7635 (Cortex-A720 + A520). clang 17 has no cortex-a720 model -> tune for cortex-a710.\n"
+new = ("# Sina Kernel: SM7635 (Cortex-A720 + A520). clang 17 has no cortex-a720 model -> tune for cortex-a710.\n"
        "# Scheduling only; ISA unchanged.\n"
        "KBUILD_CFLAGS += -mtune=cortex-a710\n")
 open(p, "w").write(s.replace(old, new))
@@ -284,12 +284,12 @@ stage_lean(){
 
 # ------------------------------------------------------------------------------------------------ version
 stage_version(){
-  say "version: -> $BMC_VER"
-  sed -i -E "s/^echo \"\\\$res-$BRAND-v[0-9.]+\"\$/echo \"\$res-$BRAND-$BMC_VER\"/" "$C/scripts/setlocalversion"
-  grep -q "^echo \"\\\$res-$BRAND-$BMC_VER\"\$" "$C/scripts/setlocalversion" || die "setlocalversion not updated"
-  sed -i -E "s/\"$BRAND v[0-9.]+\"/\"$BRAND $BMC_VER\"/" "$C/kernel/bluedmc.c"
-  grep -q "\"$BRAND $BMC_VER\"" "$C/kernel/bluedmc.c" || die "status node version not updated"
-  commit "$BRAND: version $BMC_VER"
+  say "version: -> $SINA_VER"
+  sed -i -E "s/^echo \"\\\$res-$BRAND-v[0-9.]+\"\$/echo \"\$res-$BRAND-$SINA_VER\"/" "$C/scripts/setlocalversion"
+  grep -q "^echo \"\\\$res-$BRAND-$SINA_VER\"\$" "$C/scripts/setlocalversion" || die "setlocalversion not updated"
+  sed -i -E "s/\"Sina Kernel v[0-9.]+\"/\"Sina Kernel $SINA_VER\"/" "$C/kernel/sina.c"
+  grep -q "\"Sina Kernel $SINA_VER\"" "$C/kernel/sina.c" || die "status node version not updated"
+  commit "$BRAND: version $SINA_VER"
 }
 
 # ------------------------------------------------------------------------------------------------ clang18
@@ -349,8 +349,8 @@ s = open(p).read()
 a = s.index("git_short_sha    =")
 b = s.index("KSU_VERSION_FULL :=")
 b = s.index("\n", b) + 1
-s = s[:a] + "# BluedMC: fixed version (no git/GitHub API calls at build time)\nKSU_VERSION     := %s\nKSU_VERSION_FULL := %s\n" % (ver, full) + s[b:]
-assert "curl" not in s.split("$(info -- $(REPO_NAME) version")[0].split("BluedMC: fixed")[1]
+s = s[:a] + "# Sina Kernel: fixed version (no git/GitHub API calls at build time)\nKSU_VERSION     := %s\nKSU_VERSION_FULL := %s\n" % (ver, full) + s[b:]
+assert "curl" not in s.split("$(info -- $(REPO_NAME) version")[0].split("Sina Kernel: fixed")[1]
 open(p, "w").write(s)
 PY
   grep -q "^KSU_VERSION     := $SUKI_VERSION$" "$C/drivers/kernelsu/Makefile" || die "version not pinned"
@@ -359,7 +359,7 @@ PY
   setcfg CONFIG_KPM n           # KPM needs a post-build Image patcher; not used
   sed -i -E "s/^(echo \"\\\$res-$BRAND-v[0-9.]+)\"\$/\1-SukiSU\"/" "$C/scripts/setlocalversion"
   grep -q -- "-SukiSU\"$" "$C/scripts/setlocalversion" || die "setlocalversion not updated"
-  sed -i 's/^#define BLUEDMC_FEATURES "ksu /#define BLUEDMC_FEATURES "sukisu /' "$C/kernel/bluedmc.c"
+  sed -i 's/^#define SINA_FEATURES "ksu /#define SINA_FEATURES "sukisu /' "$C/kernel/sina.c"
   commit "$BRAND: sukisu SukiSU Nova $SUKI_TAG (${SUKI_REF:0:8}) instead of KernelSU-Next"
 }
 
@@ -427,4 +427,4 @@ for s in "${stages[@]}"; do
   [ -z "$(git -C "$C" status --porcelain)" ] || die "kernel tree not clean before stage $s"
   "stage_$s"
 done
-say "features now: $(sed -n 's/^#define BLUEDMC_FEATURES "\(.*\)"$/\1/p' "$C/kernel/bluedmc.c")"
+say "features now: $(sed -n 's/^#define SINA_FEATURES "\(.*\)"$/\1/p' "$C/kernel/sina.c")"

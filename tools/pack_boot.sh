@@ -1,5 +1,5 @@
 #!/bin/bash
-# BluedMC boot.img packer (no stock image needed).
+# Sina Kernel boot.img packer (no stock image needed).
 # Builds a GKI boot.img the way amethyst expects it: boot header v4, raw arm64 Image, empty ramdisk,
 # empty cmdline, 100663296-byte partition with an AVB hash footer.
 #
@@ -17,7 +17,7 @@
 #   SALT           auto = sha256 of the image (byte-reproducible), <hex>, or unset (random)
 set -euo pipefail
 IMG=$1; OUTIMG=$2; TPL=${3:-}
-TOP=${TOP:-$HOME/AmethystGKI/ws}
+TOP=${TOP:-$HOME/SinaKernel/ws}
 MKB=${MKBOOTIMG_DIR:-$TOP/tools/mkbootimg}
 AVB=${AVBTOOL:-$TOP/prebuilts/kernel-build-tools/linux-x86/bin/avbtool}
 PART_SIZE=${PART_SIZE:-100663296}
@@ -29,7 +29,7 @@ avbargs=()
 if [ -n "$TPL" ]; then
   python3 "$MKB/unpack_bootimg.py" --boot_img "$TPL" --out "$W/tpl" --format=mkbootimg > "$W/args.txt"
   grep -q -- '--header_version 4' "$W/args.txt" || { echo "template is not boot header v4"; exit 1; }
-  [ ! -s "$W/tpl/ramdisk" ] || echo "note: template has a non-empty ramdisk; BluedMC boot.img keeps it empty (ramdisk is in init_boot)"
+  [ ! -s "$W/tpl/ramdisk" ] || echo "note: template has a non-empty ramdisk; Sina Kernel boot.img keeps it empty (ramdisk is in init_boot)"
   osv=$(sed -n 's/.*--os_version \([^ ]*\).*/\1/p' "$W/args.txt"); ospl=$(sed -n 's/.*--os_patch_level \([^ ]*\).*/\1/p' "$W/args.txt")
   PART_SIZE=$(stat -c%s "$TPL")
   "$AVB" info_image --image "$TPL" > "$W/tpl_avb.txt"

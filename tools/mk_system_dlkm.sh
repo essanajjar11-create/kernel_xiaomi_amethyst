@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build a TechAmethyst system_dlkm.img with the same layout as stock system_dlkm_a.img:
+# Build a Sina Kernel system_dlkm.img with the same layout as stock system_dlkm_a.img:
 # stock etc/ + new GKI modules (lib/modules/<rel> and flatten/), EROFS lz4hc, fixed time, stock UUID,
 # single selinux label, AVB hashtree footer (FEC 2 roots) with the stock props.
 # usage: mk_system_dlkm.sh <kleaf dist dir> <out img>
@@ -7,10 +7,10 @@
 #        STOCKTREE=<that image extracted>         (default $TOP/out/stock_mods/system_dlkm;
 #                                                  make it with: fsck.erofs --extract=DIR STOCKIMG)
 #        SALT=auto|<hex>   reproducible hashtree salt (unset = random, as used for v1.3)
-#        TOP=...           workspace (default ~/techamethyst)
+#        TOP=...           workspace (default ~/SinaKernel/ws)
 set -euo pipefail
 DIST=$1; OUTIMG=$2
-TOP=${TOP:-$HOME/techamethyst}
+TOP=${TOP:-$HOME/SinaKernel/ws}
 STOCKIMG=${STOCKIMG:-$TOP/out/stock_mods/img/system_dlkm_a.img}
 STOCKTREE=${STOCKTREE:-$TOP/out/stock_mods/system_dlkm}
 W=${WORK:-$TOP/out/system_dlkm_build}
