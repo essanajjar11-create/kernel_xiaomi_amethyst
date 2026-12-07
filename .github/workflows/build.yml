@@ -110,7 +110,18 @@ jobs:
           path: repo
 
       - name: Setup Kleaf workspace
-        run: bash repo/scripts/build.sh setup
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cfg_key="http.https://github.com/${GITHUB_REPOSITORY}.extraheader"
+          cleanup_auth() {
+            git config --global --unset-all "$cfg_key" 2>/dev/null || true
+          }
+          trap cleanup_auth EXIT
+          auth=$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git config --global "$cfg_key" "AUTHORIZATION: basic $auth"
+          bash repo/scripts/build.sh setup
 
       - name: Detect CLANG_VERSION
         id: clang
