@@ -787,7 +787,7 @@ static ssize_t show_scaling_governor(struct cpufreq_policy *policy, char *buf)
 static ssize_t store_scaling_governor(struct cpufreq_policy *policy,
 					const char *buf, size_t count)
 {
-	struct cpufreq_governor *walt_available;
+	struct cpufreq_governor *new_gov = NULL;
 	char str_governor[16];
 	int ret;
 
@@ -799,14 +799,12 @@ static ssize_t store_scaling_governor(struct cpufreq_policy *policy,
 	 * amethyst/HyperOS: when booting at <=5% charge, an init shell script forces "powersave" on all
 	 * clusters and never restores it. During the first minute of boot, use walt (or schedutil).
 	 */
-	if (sysfs_streq(str_governor, "powersave") && ktime_get_boottime_seconds() < 60) {
-		walt_available = cpufreq_parse_governor("walt");
-		if (walt_available) {
-			module_put(walt_available->owner);
-			strscpy(str_governor, "walt", sizeof(str_governor));
-		} else {
+	if (!cpufreq_driver->setpolicy &&
+	    sysfs_streq(str_governor, "powersave") &&
+	    ktime_get_boottime_seconds() < 60) {
+		new_gov = get_governor("walt");
+		if (!new_gov)
 			strscpy(str_governor, "schedutil", sizeof(str_governor));
-		}
 	}
 
 	if (cpufreq_driver->setpolicy) {
@@ -818,9 +816,8 @@ static ssize_t store_scaling_governor(struct cpufreq_policy *policy,
 
 		ret = cpufreq_set_policy(policy, NULL, new_pol);
 	} else {
-		struct cpufreq_governor *new_gov;
-
-		new_gov = cpufreq_parse_governor(str_governor);
+		if (!new_gov)
+			new_gov = cpufreq_parse_governor(str_governor);
 		if (!new_gov)
 			return -EINVAL;
 
