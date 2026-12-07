@@ -1,32 +1,85 @@
-name: Build BluedMC kernel
+name: Build Sina Kernel
 
 on:
   workflow_dispatch:
     inputs:
+      variant:
+        description: 'Kernel variant to build (ignored if kernel_ref is set)'
+        type: choice
+        options: [kernel, kernel-sukisu, both]
+        default: kernel
       kernel_ref:
-        description: 'Kernel source branch/tag in this repo'
-        default: 'kernel'
+        description: 'Optional custom branch, tag, or commit SHA (overrides variant)'
+        type: string
+        default: ''
       lto:
         description: 'LTO mode'
         type: choice
         options: [full, thin, default]
         default: full
       release_tag:
-        description: 'Create a pre-release with this tag (empty = artifacts only)'
+        description: 'Create or update a pre-release with this tag (empty = artifacts only)'
+        type: string
         default: ''
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  plan:
+    name: Plan build matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+      primary_ref: ${{ steps.set.outputs.primary_ref }}
+    steps:
+      - name: Compute build matrix
+        id: set
+        env:
+          VARIANT: ${{ inputs.variant }}
+          CUSTOM_REF: ${{ inputs.kernel_ref }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+
+          def slugify(value: str) -> str:
+              s = re.sub(r'[^A-Za-z0-9._-]+', '-', value.strip()).strip('-')
+              return s or 'custom'
+
+          custom = os.environ.get('CUSTOM_REF', '').strip()
+          variant = os.environ.get('VARIANT', 'kernel').strip()
+
+          if custom:
+              items = [{'ref': custom, 'slug': slugify(custom)}]
+          elif variant == 'both':
+              items = [
+                  {'ref': 'kernel', 'slug': 'kernel'},
+                  {'ref': 'kernel-sukisu', 'slug': 'kernel-sukisu'},
+              ]
+          else:
+              items = [{'ref': variant, 'slug': slugify(variant)}]
+
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+              out.write(f"matrix={json.dumps(items)}\n")
+              out.write(f"primary_ref={items[0]['ref']}\n")
+          PY
+
   build:
+    name: Build (${{ matrix.slug }}, ${{ inputs.lto }})
+    needs: plan
     runs-on: ubuntu-24.04
     timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       TOP: ${{ github.workspace }}/ws
+      OUT: ${{ github.workspace }}/ws/out/sina
       DIST: ${{ github.workspace }}/dist
       KERNEL_REPO: https://github.com/${{ github.repository }}
-      KERNEL_REF: ${{ inputs.kernel_ref }}
+      KERNEL_REF: ${{ matrix.ref }}
+      VARIANT_SLUG: ${{ matrix.slug }}
       LTO: ${{ inputs.lto }}
       AVB_KEY: ''
     steps:
@@ -45,21 +98,47 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq git python3 kmod binutils zip lz4 libssl-dev
+          sudo apt-get install -y -qq git python3 kmod binutils zip lz4 libssl-dev file
           mkdir -p ~/.bin && curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo > ~/.bin/repo && chmod +x ~/.bin/repo
           echo "$HOME/.bin" >> "$GITHUB_PATH"
-          git config --global user.name "BluedMC CI"; git config --global user.email "ci@users.noreply.github.com"
+          git config --global user.name "Sina Kernel CI"
+          git config --global user.email "ci@users.noreply.github.com"
 
-      - uses: actions/checkout@v4
+      - name: Checkout tooling repo
+        uses: actions/checkout@v4
         with:
-          ref: main
           path: repo
 
       - name: Setup Kleaf workspace
         run: bash repo/scripts/build.sh setup
 
-      - name: Setup clang 18 (r522817)
-        run: bash repo/scripts/build.sh setup_clang18
+      - name: Detect CLANG_VERSION
+        id: clang
+        run: |
+          cfg="$TOP/common/build.config.constants"
+          test -f "$cfg"
+          v=$(sed -n 's/^CLANG_VERSION=//p' "$cfg" | tr -d '\r"'\'' ' | head -n 1)
+          if [[ ! "$v" =~ ^r[0-9]+[a-z]?$ ]]; then
+            echo "::error::Invalid or missing CLANG_VERSION ('$v') in $cfg"
+            exit 1
+          fi
+          bundled=false
+          if [ -x "$TOP/prebuilts/clang/host/linux-x86/clang-$v/bin/clang" ]; then
+            bundled=true
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "bundled=$bundled" >> "$GITHUB_OUTPUT"
+          echo "Detected CLANG_VERSION=$v (bundled=$bundled)"
+
+      - name: Cache AOSP clang (${{ steps.clang.outputs.version }})
+        if: steps.clang.outputs.bundled != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.TOP }}/prebuilts/clang/host/linux-x86/clang-${{ steps.clang.outputs.version }}
+          key: aosp-clang-linux-x86-${{ steps.clang.outputs.version }}
+
+      - name: Setup clang (${{ steps.clang.outputs.version }})
+        run: bash repo/scripts/build.sh setup_clang
 
       - name: Build
         run: JOBS=$(nproc) bash repo/scripts/build.sh build
@@ -67,21 +146,95 @@ jobs:
       - name: KMI gate (stock HyperOS 3 module imports)
         run: bash repo/scripts/build.sh gate
 
-      - name: Package
-        run: bash repo/scripts/build.sh pack
-
-      - uses: actions/upload-artifact@v4
+      - name: Upload KMI mismatch report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
         with:
-          name: BluedMC-${{ github.run_number }}
-          path: dist/*
+          name: kmi-mismatch-${{ matrix.slug }}-${{ inputs.lto }}-${{ github.run_number }}
+          path: ${{ env.OUT }}/gate/mismatch.txt
+          if-no-files-found: ignore
 
-      - name: Release
-        if: inputs.release_tag != ''
+      - name: Package
+        run: |
+          bash repo/scripts/build.sh pack
+          mv "$DIST/SHA256SUMS" "$DIST/SHA256SUMS-${VARIANT_SLUG}.txt"
+          [ -f "$DIST/config.txt" ] && mv "$DIST/config.txt" "$DIST/config-${VARIANT_SLUG}.txt"
+          mv "$DIST/uname.txt" "$DIST/uname-${VARIANT_SLUG}.txt"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SinaKernel-${{ matrix.slug }}-${{ inputs.lto }}-${{ github.run_number }}
+          path: ${{ env.DIST }}/*
+
+  release:
+    name: Publish pre-release
+    needs: [plan, build]
+    if: inputs.release_tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: SinaKernel-*-${{ inputs.lto }}-${{ github.run_number }}
+          path: release-files
+          merge-multiple: true
+
+      - name: Create or update pre-release
         env:
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           TAG: ${{ inputs.release_tag }}
+          PRIMARY_REF: ${{ needs.plan.outputs.primary_ref }}
+          LTO: ${{ inputs.lto }}
         run: |
-          rel=$(cat dist/uname.txt)
-          printf 'Kernel: `%s`\n\nKMI gate: passed against the stock HyperOS 3 vendor_boot / vendor_dlkm / system_dlkm imports.\n\nSee README for flashing and rollback.\n' "$rel" > notes.md
-          gh release create "$TAG" dist/*.zip dist/SHA256SUMS dist/config.txt \
-            --repo "${{ github.repository }}" --prerelease --title "BluedMC $TAG" --notes-file notes.md --target "$KERNEL_REF"
+          set -euo pipefail
+          shopt -s nullglob
+
+          zips=(release-files/*.zip)
+          sums=(release-files/SHA256SUMS-*.txt)
+          cfgs=(release-files/config-*.txt)
+          unames=(release-files/uname-*.txt)
+          [ ${#zips[@]} -gt 0 ] || { echo "::error::No zip artifacts found to release"; exit 1; }
+          [ ${#unames[@]} -gt 0 ] || { echo "::error::No uname metadata files found"; exit 1; }
+
+          {
+            echo "### Sina Kernel $TAG (LTO: \`$LTO\`)"
+            echo
+            echo "Built kernel release string(s):"
+            for uf in "${unames[@]}"; do
+              rel=$(tr -d '\r\n' < "$uf")
+              if [ -z "$rel" ]; then
+                echo "::error::Empty release string in $uf" >&2
+                exit 1
+              fi
+              slug=${uf##*/uname-}
+              slug=${slug%.txt}
+              printf -- '- **%s**: `%s`\n' "$slug" "$rel"
+            done
+            echo
+            echo "KMI gate: passed against the stock HyperOS 3 \`vendor_boot\` / \`vendor_dlkm\` / \`system_dlkm\` imports."
+            echo
+            echo "See \`README.md\` for flashing and rollback instructions."
+          } > notes.md
+
+          assets=("${zips[@]}" "${sums[@]}" "${cfgs[@]}")
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading/clobbering assets"
+            gh release upload "$TAG" "${assets[@]}" --clobber --repo "$REPO"
+          else
+            target_args=()
+            if ! gh api "repos/$REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+              target_sha=$(gh api "repos/$REPO/commits/$PRIMARY_REF" --jq '.sha' 2>/dev/null || true)
+              if [ -n "$target_sha" ]; then
+                target_args=(--target "$target_sha")
+              fi
+            fi
+            gh release create "$TAG" "${assets[@]}" \
+              --repo "$REPO" --prerelease \
+              --title "Sina Kernel $TAG" \
+              --notes-file notes.md \
+              "${target_args[@]}"
+          fi
