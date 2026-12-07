@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
 # build.sh - build, KMI-gate and package Sina Kernel (local WSL/Linux and GitHub Actions)
 #
-#   scripts/build.sh setup     repo init/sync the Kleaf workspace + clone the Sina Kernel source as common/
-#   scripts/build.sh setup_clang20   AOSP clang r547379 (clang 20) for the clang20 stage
-#   scripts/build.sh build     bazel build //common:kernel_aarch64_dist
-#   scripts/build.sh gate      KMI gate: every stock module import vs the new Module.symvers  (bootloop gate)
-#   scripts/build.sh pack      AnyKernel3 zip + SHA256SUMS  (BOOT_IMG=1 also makes a fastboot boot.img)
-#   scripts/build.sh setup_clang18   fetch AOSP clang r522817 + register it with Kleaf (for the clang18 stage)
-#   scripts/build.sh all       build gate pack     (setup is separate)
+#   scripts/build.sh setup           repo init/sync the Kleaf workspace + clone Sina Kernel source as common/
+#   scripts/build.sh setup_clang     auto-detect CLANG_VERSION from common/build.config.constants + register with Kleaf
+#   scripts/build.sh setup_clang20   fetch AOSP clang r547379 (clang 20) + register with Kleaf
+#   scripts/build.sh setup_clang18   fetch AOSP clang r522817 (clang 18, legacy) + register with Kleaf
+#   scripts/build.sh build           bazel build //common:kernel_aarch64_dist
+#   scripts/build.sh gate            KMI gate: every stock module import vs new Module.symvers (bootloop gate)
+#   scripts/build.sh pack            AnyKernel3 zip + SHA256SUMS (BOOT_IMG=1 also makes a fastboot boot.img)
+#   scripts/build.sh all             build gate pack (setup and setup_clang are separate)
 #
 # env: TOP=~/SinaKernel/ws  OUT=$TOP/out/sina  DIST=$REPO/dist  JOBS=$(nproc)  LTO=full|thin|default
 #      BRAND=Sina  ZIP_PREFIX=SinaKernel  (match localversion suffix -<BRAND>-v<ver>)
-#      KERNEL_REPO / KERNEL_REF  (source for setup; default this repo's `kernel` branch)
+#      CLANG_VERSION=<rNNNNNN>  (optional override for setup_clang; default read from build.config.constants)
+#      KERNEL_REPO / KERNEL_REF  (source for setup; branch, tag, or commit SHA; default `kernel`)
 #      GATE=@gate/stock-hyperos3  (or "vendor_boot=<dir> vendor_dlkm=<dir> system_dlkm=<dir>")
 #      BOOT_TEMPLATE=<boot.img of your ROM> (optional; copies its AVB props / patch level / signing)
 #      AVB_KEY=testkey|<pem>|""   (see tools/pack_boot.sh)
@@ -24,11 +26,22 @@ OUT=${OUT:-$TOP/out/sina}
 DIST=${DIST:-$REPO/dist}
 JOBS=${JOBS:-$(nproc)}
 LTO=${LTO:-full}
-MANIFEST_BRANCH=${MANIFEST_BRANCH:-common-android14-6.1-2025-06}   # 6.1.138 = stock sublevel
+MANIFEST_BRANCH=${MANIFEST_BRANCH:-common-android14-6.1-2025-06}   # Kleaf build manifest (common/ comes from KERNEL_REPO)
 KERNEL_REPO=${KERNEL_REPO:-https://github.com/essanajjar11-create/kernel_xiaomi_amethyst}
 KERNEL_REF=${KERNEL_REF:-kernel}
 GATE=${GATE:-@$REPO/gate/stock-hyperos3}
 AK3_REF=${AK3_REF:-e1e9dce}   # WildKernels/AnyKernel3 gki-2.0
+
+TMP_PATHS=()
+cleanup_tmp(){
+  [ ${#TMP_PATHS[@]} -gt 0 ] || return 0
+  local p
+  for p in "${TMP_PATHS[@]}"; do
+    [ -n "$p" ] && rm -rf "$p"
+  done
+}
+trap cleanup_tmp EXIT INT TERM
+
 say(){ printf '\n\033[1;36m[%s] %s\033[0m\n' "$BRAND" "$*"; }
 die(){ printf '\n\033[1;31m[ERROR] %s\033[0m\n' "$*"; exit 1; }
 
@@ -38,33 +51,121 @@ stage_setup(){
   [ -d .repo ] || repo init -u https://android.googlesource.com/kernel/manifest -b "$MANIFEST_BRANCH" --depth=1
   # common/ is replaced by the Sina Kernel tree; drop it from the sync to save ~2 GB
   mkdir -p .repo/local_manifests
+  rm -f .repo/local_manifests/bluedmc.xml
   cat > .repo/local_manifests/sina.xml <<'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
 <manifest><remove-project name="kernel/common" /></manifest>
 EOF
-  repo sync -c --no-tags --no-clone-bundle -j"$JOBS"
-  if [ ! -d common/.git ]; then
-    git clone --depth 1 -b "$KERNEL_REF" "$KERNEL_REPO" common
-  else
-    git -C common fetch --depth 1 origin "$KERNEL_REF" && git -C common checkout -q -f FETCH_HEAD
+  # Restore tracked Kleaf files modified by previous setup/setup_clang runs so repo sync stays idempotent
+  if [ -e build/kernel/.git ]; then
+    git -C build/kernel checkout -- kleaf/impl/stamp.bzl 2>/dev/null || true
   fi
+  if [ -e prebuilts/clang/host/linux-x86/.git ]; then
+    git -C prebuilts/clang/host/linux-x86 checkout -- kleaf/versions.bzl 2>/dev/null || true
+  fi
+  repo sync -c --no-tags --no-clone-bundle -j"$JOBS"
+
+  if [ ! -e common/.git ]; then
+    rm -rf common && mkdir -p common
+    git -C common init -q
+    git -C common remote add origin "$KERNEL_REPO"
+  else
+    if git -C common remote get-url origin >/dev/null 2>&1; then
+      git -C common remote set-url origin "$KERNEL_REPO"
+    else
+      git -C common remote add origin "$KERNEL_REPO"
+    fi
+  fi
+  if git -C common fetch --depth 1 origin "$KERNEL_REF" 2>/dev/null; then
+    git -C common checkout -q -f FETCH_HEAD
+  else
+    say "shallow fetch of '$KERNEL_REF' failed; fetching full history (needed for short SHAs)"
+    git -C common fetch origin || die "failed to fetch $KERNEL_REPO ($KERNEL_REF)"
+    git -C common checkout -q -f "$KERNEL_REF" || die "failed to checkout $KERNEL_REF"
+  fi
+  git -C common clean -fdq
+
   # Kleaf stamp: no "-maybe-dirty" in uname -r (same one-line edit TechAmethyst uses)
-  sed -i "/stable_scmversion_cmd/s/-maybe-dirty//g" build/kernel/kleaf/impl/stamp.bzl
+  if [ -f build/kernel/kleaf/impl/stamp.bzl ]; then
+    sed -i "/stable_scmversion_cmd/s/-maybe-dirty//g" build/kernel/kleaf/impl/stamp.bzl
+  fi
   say "source: $(git -C common log -1 --format='%h %s')"
+}
+
+detect_clang_version(){
+  if [ -n "${CLANG_VERSION:-}" ]; then
+    printf '%s\n' "$CLANG_VERSION"
+    return
+  fi
+  local cfg="$TOP/common/build.config.constants"
+  [ -f "$cfg" ] || die "missing $cfg (run setup first or set CLANG_VERSION)"
+  local v
+  v=$(sed -n 's/^CLANG_VERSION=//p' "$cfg" | tr -d '\r"'\'' ' | head -n 1)
+  [ -n "$v" ] || die "CLANG_VERSION not found in $cfg"
+  printf '%s\n' "$v"
+}
+
+register_clang_version(){
+  local vf=$1 v=$2
+  [ -f "$vf" ] || die "missing Kleaf clang registry: $vf"
+  python3 - "$vf" "$v" <<'PY'
+import re, sys
+
+path, ver = sys.argv[1], sys.argv[2]
+with open(path, "r", encoding="utf-8") as f:
+    src = f.read()
+
+if re.search(r'"' + re.escape(ver) + r'"', src):
+    sys.exit(0)
+
+m = re.search(r'(VERSIONS\s*=\s*\[)(.*?)(\n\])', src, re.S)
+if m:
+    body = m.group(2)
+    stripped = body.rstrip()
+    if stripped and not stripped.endswith(","):
+        body = stripped + ","
+    else:
+        body = stripped
+    updated = src[:m.start(1)] + m.group(1) + body + f'\n    "{ver}",' + m.group(3) + src[m.end(3):]
+else:
+    m2 = re.search(r'^([ \t]*"r[0-9]+[a-z]?",)\s*$', src, re.M)
+    if not m2:
+        sys.exit(f"could not locate clang version list in {path}")
+    updated = src[:m2.end(1)] + f'\n    "{ver}",' + src[m2.end(1):]
+
+with open(path, "w", encoding="utf-8") as f:
+    f.write(updated)
+PY
+  grep -q "\"$v\"" "$vf" || die "could not register clang $v in $vf"
 }
 
 setup_clang(){   # setup_clang <rNNNNNN>: download an AOSP clang prebuilt and register it with Kleaf
   local P=$TOP/prebuilts/clang/host/linux-x86 v=$1
+  [ -n "$v" ] || die "setup_clang: empty clang version"
+  [[ "$v" =~ ^r[0-9]+[a-z]?$ ]] || die "setup_clang: unexpected clang version '$v'"
+  mkdir -p "$P"
   if [ ! -x "$P/clang-$v/bin/clang" ]; then
     say "download clang-$v"
-    mkdir -p "$P/clang-$v"
-    curl -sSfL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-$v.tar.gz" | tar xzf - -C "$P/clang-$v"
+    local tmp url
+    tmp=$(mktemp -d "$P/.clang-$v.XXXXXX")
+    TMP_PATHS+=("$tmp")
+    url="https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-$v.tar.gz"
+    curl -sSfL "$url" | tar xzf - -C "$tmp" || die "failed to download/extract clang-$v"
+    [ -x "$tmp/bin/clang" ] || die "downloaded clang-$v archive missing bin/clang"
+    rm -rf "$P/clang-$v"
+    mv "$tmp" "$P/clang-$v"
+  else
+    say "clang-$v already present"
   fi
-  grep -q "\"$v\"" "$P/kleaf/versions.bzl" || sed -i "s/^    \"r487747c\",$/    \"r487747c\",\n    \"$v\",/" "$P/kleaf/versions.bzl"
-  grep -q "\"$v\"" "$P/kleaf/versions.bzl" || die "could not register clang $v with Kleaf"
+  register_clang_version "$P/kleaf/versions.bzl" "$v"
   "$P/clang-$v/bin/clang" --version | head -1
 }
-stage_setup_clang18(){ setup_clang r522817; }   # AOSP clang 18.0.1 (v1.2-v1.3)
+stage_setup_clang(){
+  local v; v=$(detect_clang_version)
+  say "auto-detected CLANG_VERSION=$v"
+  setup_clang "$v"
+}
+stage_setup_clang18(){ setup_clang r522817; }   # AOSP clang 18.0.1 (legacy)
 stage_setup_clang20(){ setup_clang r547379; }   # AOSP clang 20.0.0 (Android 16 release compiler)
 
 stage_build(){
@@ -73,53 +174,93 @@ stage_build(){
   local lto=(); [ "$LTO" = default ] || lto=(--lto="$LTO")
   env -u BUILD_NUMBER tools/bazel run --config=stamp "${lto[@]}" --jobs="$JOBS" \
       //common:kernel_aarch64_dist -- --dist_dir="$OUT"
-  [ -f "$OUT/Image" ] || die "no Image"; strings "$OUT/Image" | grep '^Linux version [0-9]' | head -1 || true
+  [ -f "$OUT/Image" ] || die "no Image in $OUT"
+  strings "$OUT/Image" | grep '^Linux version [0-9]' | head -1 || true
 }
 
 stage_gate(){
   say "KMI gate vs stock modules ($GATE)"
-  # shellcheck disable=SC2086
-  bash "$REPO/tools/kmi_gate.sh" "$OUT/kernel_aarch64_Module.symvers" "$OUT/gate" $GATE \
+  [ -f "$OUT/kernel_aarch64_Module.symvers" ] || die "missing $OUT/kernel_aarch64_Module.symvers (run build first)"
+  local gate_args=()
+  if [[ "$GATE" == @* ]]; then
+    gate_args=("$GATE")
+  else
+    read -r -a gate_args <<< "$GATE"
+  fi
+  [ ${#gate_args[@]} -gt 0 ] || die "GATE is empty"
+  bash "$REPO/tools/kmi_gate.sh" "$OUT/kernel_aarch64_Module.symvers" "$OUT/gate" "${gate_args[@]}" \
     || die "KMI gate FAILED - vendor modules would not load. Do NOT flash. See $OUT/gate/mismatch.txt"
   say "KMI gate passed"
 }
 
 stage_pack(){
+  [ -f "$OUT/Image" ] || die "missing $OUT/Image (run build first)"
   local rel; rel=$(strings "$OUT/Image" | sed -n '/^Linux version [0-9]/{s/^Linux version \([^ ]*\) .*/\1/p;q}' || true)
-  local ver; ver=$(echo "$rel" | sed -n "s/.*-${BRAND}-\(v[0-9.]*[A-Za-z0-9.-]*\)\$/\1/p"); ver=${ver:-dev}   # keeps variant suffixes (-SukiSU, -lean)
-  say "pack $rel"
+  [ -n "$rel" ] || die "could not extract Linux version string from $OUT/Image"
+  local ver=dev
+  if [[ "$rel" == *"-${BRAND}-v"* ]]; then
+    local tail="${rel##*-${BRAND}-}"
+    if [[ "$tail" =~ ^(v[0-9.]+[A-Za-z0-9._-]*)$ ]]; then
+      ver="${BASH_REMATCH[1]}"
+    fi
+  fi
+  local variant=KernelSU-Next
+  case "$rel" in *-SukiSU*|*-sukisu*) variant=SukiSU;; esac
+  say "pack $rel (ver=$ver, variant=$variant)"
   rm -rf "$DIST"; mkdir -p "$DIST"
   if [ "${BOOT_IMG:-0}" = 1 ]; then
-    TOP=$TOP bash "$REPO/tools/pack_boot.sh" "$OUT/Image" "$DIST/boot.img" ${BOOT_TEMPLATE:-}
+    local tpl_args=()
+    [ -n "${BOOT_TEMPLATE:-}" ] && tpl_args=("$BOOT_TEMPLATE")
+    TOP="$TOP" bash "$REPO/tools/pack_boot.sh" "$OUT/Image" "$DIST/boot.img" "${tpl_args[@]}"
   fi
 
   # WildKernels' AnyKernel3 fork: arm64 busybox/magiskboot. SM7635 has no AArch32 userspace, so
   # upstream osm0sis AnyKernel3 (32-bit ARM tools) aborts with "Busybox setup failed".
   local A=$TOP/out/AnyKernel3-wild Z=$TOP/out/ak3
-  if [ ! -d "$A/.git" ]; then
+  if [ ! -e "$A/.git" ]; then
     git clone -q -b gki-2.0 https://github.com/WildKernels/AnyKernel3.git "$A"
   fi
-  git -C "$A" checkout -q "$AK3_REF"
+  if ! git -C "$A" rev-parse --verify -q "${AK3_REF}^{commit}" >/dev/null; then
+    git -C "$A" fetch -q origin || die "failed to fetch AnyKernel3 updates for $AK3_REF"
+  elif git -C "$A" show-ref --verify -q "refs/heads/$AK3_REF" || git -C "$A" show-ref --verify -q "refs/remotes/origin/$AK3_REF"; then
+    git -C "$A" fetch -q origin "$AK3_REF" || true
+  fi
+  if git -C "$A" rev-parse --verify -q "origin/${AK3_REF}^{commit}" >/dev/null 2>&1; then
+    git -C "$A" checkout -q -f "origin/$AK3_REF"
+  else
+    git -C "$A" checkout -q -f "$AK3_REF"
+  fi
   rm -rf "$Z"; mkdir -p "$Z"; cp -r "$A"/. "$Z"/
   rm -rf "$Z/.git" "$Z/.github" "$Z/README.md" "$Z/ramdisk" "$Z/patch" "$Z/modules" "$Z/banner"
   file -b "$Z/tools/busybox" | grep -q 'aarch64' || die "AnyKernel3 busybox is not arm64"
-  local variant=KernelSU-Next
-  case "$rel" in *-SukiSU*|*-sukisu*) variant=SukiSU;; esac
-  sed "s|@VER@|$ver|g; s|@REL@|$rel|g; s|@VARIANT@|$variant|g" "$REPO/anykernel/anykernel.sh" > "$Z/anykernel.sh"
+  python3 - "$REPO/anykernel/anykernel.sh" "$Z/anykernel.sh" "$ver" "$rel" "$variant" <<'PY'
+import sys
+src, dst, ver, rel, variant = sys.argv[1:]
+with open(src, "r", encoding="utf-8") as f:
+    s = f.read()
+s = s.replace("@VER@", ver).replace("@REL@", rel).replace("@VARIANT@", variant)
+with open(dst, "w", encoding="utf-8", newline="\n") as f:
+    f.write(s)
+PY
   cp "$OUT/Image" "$Z/Image"
   local zip="${ZIP_PREFIX}-$ver-amethyst-$(date -u +%Y%m%d).zip"
   ( cd "$Z" && zip -qr9 "$DIST/$zip" . -x '.git*' )
   cp "$OUT/.config" "$DIST/config.txt" 2>/dev/null || "$TOP/common/scripts/extract-ikconfig" "$OUT/Image" > "$DIST/config.txt" 2>/dev/null || true
   echo "$rel" > "$DIST/uname.txt"
-  ( cd "$DIST" && sha256sum "$zip" $( [ -f boot.img ] && echo boot.img ) > SHA256SUMS )
+  (
+    cd "$DIST"
+    sums=("$zip")
+    [ -f boot.img ] && sums+=(boot.img)
+    sha256sum "${sums[@]}" > SHA256SUMS
+  )
   ls -la "$DIST"; cat "$DIST/SHA256SUMS"
 }
 
 [ $# -gt 0 ] || set -- all
 for s in "$@"; do
   case $s in
-    setup|setup_clang18|setup_clang20|build|gate|pack) "stage_$s";;
+    setup|setup_clang|setup_clang18|setup_clang20|build|gate|pack) "stage_$s";;
     all) stage_build; stage_gate; stage_pack;;
-    *) die "usage: $0 [setup|setup_clang18|setup_clang20|build|gate|pack|all]";;
+    *) die "usage: $0 [setup|setup_clang|setup_clang18|setup_clang20|build|gate|pack|all]";;
   esac
 done
