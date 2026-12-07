@@ -1,43 +1,59 @@
 #!/usr/bin/env bash
-# sina_features.sh - Sina Kernel for amethyst: one git commit per feature on top of TechAmethyst base
+# sina_features.sh - Sina Kernel for amethyst: one atomic git commit per feature on top of android14-6.1 (6.1.176)
 #
-# Base: TechAmethyst v1.2 = android14-6.1-2025-06_r17 (6.1.138, stock sublevel; 6.1.172/v1.3 flickers on HyperOS) + KernelSU-Next + SUSFS + BBR + NTFS3
-#       + wakelock blocker + -mtune=cortex-a720.  https://github.com/TheTechGuy69/techamethyst-kernel (tag v1.2)
-# Sina Kernel adds (each its own commit, each KMI-gated against the stock .ko files before it is kept):
-#   brand    -Sina-<ver> version string, /sys/kernel/sina/{version,features}
-#   misc     tmpfs xattr + POSIX ACL
-#   net      IP sets, xt_set/addrtype/recent/LOG, REJECT/MASQUERADE v6, CAKE, TTL/HL, connmark,
-#            BIC/Westwood/HTCP built in (WildKernels networking set; WireGuard already =y in GKI)
-#   cifs     SMB/CIFS client
-#   ntsync   /dev/ntsync (Wine/Proton sync primitives)
-#   bbg      Baseband Guard LSM (blocks writes to critical partitions)
-#   bbrv3    TCP BBRv3 (default congestion control)
-#   perf     WildKernels performance patch set
-#   opt      -mtune=cortex-a710 (+ full LTO at build time), see stage_opt. -O2 (kernel default) since v1.5
-#   o2       remove the -O3 that older trees (v1.0-v1.4) got from the opt stage
-#   lz4      LZ4 v1.10.0 + arm64 NEON decompressor (zram/f2fs/erofs), patches/lz4-1.10.0-arm64-neon-6.1.patch
-#   clang18  build with AOSP clang r522817 (clang 18.0.1) and -mtune=cortex-a720 (device-tested 2026-11-27)
-#   fqcodel  fq_codel as the default qdisc from boot (Wi-Fi otherwise keeps pfifo_fast)
-#   ksun     KernelSU-Next v3.4.2 + SUSFS v2.4.0 (replaces TechAmethyst's v3.4.1 + SUSFS v2.3.0)
-#   clang20  build with AOSP clang r547379 (clang 20.0.0, Android 16 release compiler)
-#   sukisu   variant: SukiSU Nova (builtin-new, SUSFS v2.4.0) instead of KernelSU-Next; on top of ksun.
-#            Adds -SukiSU to the version. Use the SukiSU Nova manager v3.0.0+. (not in "all")
-#   autofdo  AutoFDO with profiles/bluedmc.afdo (amethyst recordings; AFDO_PROFILE=<file> overrides,
-#            AFDO_SUFFIX=1 adds -afdo to the version for test builds), see docs/AUTOFDO.md
-# opt-in (not in "all"):
-#   lean     drop some runtime hardening defaults for speed (init_on_alloc, kstack offset randomisation, KFENCE)
-#   version  re-brand an existing Sina Kernel tree to $SINA_VER
+# Base: android14-6.1-2026-09_r10 (Linux 6.1.176) + patches/base-6.1.176-techamethyst-susfs.patch
+#       (TechAmethyst changes + susfs4ksu v2.4.0) + patches/revert-drm-valid-clones-check.patch
+#       (fixes HyperOS display flicker on sublevels > 6.1.138).
 #
-# usage: sina_features.sh <stage>...      stages run in the order given; "all" = every stage in order
-# env:   TOP (Kleaf workspace, default ~/SinaKernel/ws)  SINA_VER (default v1.0)  BRAND (default Sina)
-#        KP  (WildKernels/kernel_patches checkout)  BBG_REF (Baseband-guard commit, default pinned)
+# Default stages ("all", in order):
+#   brand           -Sina-<ver> version string, /sys/kernel/sina/{version,features} (kernel/sina.c)
+#   misc            tmpfs xattr + POSIX ACL
+#   net             IP sets, xt_set/addrtype/recent/LOG, REJECT/MASQUERADE v6, CAKE, TTL/HL, connmark,
+#                   BIC/Westwood/HTCP built in (WildKernels networking set; WireGuard already =y in GKI)
+#   cifs            SMB/CIFS client
+#   ntsync          /dev/ntsync (Wine/Proton sync primitives)
+#   bbg             Baseband Guard LSM (blocks writes to critical partitions)
+#   bbrv3           TCP BBRv3 (default congestion control)
+#   perf            WildKernels performance patch set (harmful/buggy/no-op patches skipped via PERF_SKIP)
+#   opt             -mtune=cortex-a720 (fallback cortex-a710) + kernel default -O2 (no -O3)
+#   lz4             LZ4 v1.10.0 + arm64 NEON decompressor (zram/f2fs/incfs)
+#   clang20         build with AOSP clang r547379 (clang 20.0.0, Android 16 release compiler)
+#   ksun            KernelSU-Next v3.4.2 + SUSFS v2.4.0 config (requires v2.4.0 base hooks)
+#   fq              default qdisc fq (optimal EDT pacing for BBRv3; keeps fq_codel built in)
+#   sched_mm_power  patches/v1.5-sched-mm-power.patch (26 commits: Sultan Alsawaf tweaks, booster lock,
+#                   WQ_POWER_EFFICIENT_DEFAULT, page-cluster=0, low-battery cpufreq workaround)
+#   cpuidle_fix     fix __CPU_PM_CPU_IDLE_ENTER() overwriting need_resched() -1 return
+#   booster_fix     expand task_is_booster() for HyperOS 3 comms and return 0 instead of -EPERM
+#   cpufreq_fix     use get_governor("walt") to avoid spurious request_module("cpufreq_walt")
+#   lazy_rcu        disable CONFIG_RCU_LAZY_DEFAULT_OFF so CONFIG_RCU_LAZY=y is active at boot
+#   erofs_lz4_neon  wire EROFS non-in-place pclusters (maptype != 3) to ARM64 NEON LZ4 safely
+#   crypto_ce_neon  enable ARM64 CE/NEON crypto (ChaCha20, Poly1305, AES-CCM)
+#   susfs_nolog     add missing SUSFS_LOG{I,E}_RL no-op stubs and disable CONFIG_KSU_SUSFS_ENABLE_LOG
+#   droidspaces     GKI 6.1 task_struct KABI 6-8 patch + 5 KMI-safe Droidspaces configs
+#
+# Opt-in stages (not in "all"):
+#   base            apply base-6.1.176-techamethyst-susfs.patch + revert-drm-valid-clones-check.patch
+#   sukisu          variant: SukiSU Nova (builtin-new, SUSFS v2.4.0) instead of KernelSU-Next (-SukiSU)
+#   lean            drop runtime hardening defaults (init_on_alloc, kstack offset randomisation, KFENCE)
+#   version         update existing Sina Kernel version string to $SINA_VER (preserves -SukiSU/-lean)
+#   clang18         legacy AOSP clang r522817 (clang 18.0.1) + -mtune=cortex-a720
+#   o2              strip legacy -O3 line from arch/arm64/Makefile
+#   fqcodel         set default qdisc back to fq_codel
+#
+# usage: sina_features.sh <stage>...   ("all" expands in place; extra args after "all" are preserved,
+#                                       e.g. "sina_features.sh all sukisu")
+# env:   TOP (default ~/SinaKernel/ws)  SINA_VER (default v1.0)  BRAND (default Sina)
+#        BRAND_NAME (default "Sina Kernel")  KP (WildKernels/kernel_patches checkout)
+#        KP_REF (optional commit/tag pin for KP)  BBG_REF (Baseband-guard commit, pinned)
 set -euo pipefail
 
 TOP=${TOP:-$HOME/SinaKernel/ws}
 C=$TOP/common
 SINA_VER=${SINA_VER:-v1.0}
 BRAND=${BRAND:-Sina}
+BRAND_NAME=${BRAND_NAME:-Sina Kernel}
 KP=${KP:-$TOP/../kernel_patches}
+KP_REF=${KP_REF:-}
 REPO=$(cd "$(dirname "$0")/.." && pwd)
 KP_REPO=${KP_REPO:-https://github.com/WildKernels/kernel_patches}
 BBG_REPO=${BBG_REPO:-https://github.com/vc-teahouse/Baseband-guard}
@@ -47,53 +63,273 @@ KSUN_REF=${KSUN_REF:-4776e7cd67663a532ca49ec9523cc6e9739d6cf2}   # dev-susfs 202
 KSUN_VERSION=${KSUN_VERSION:-33554}; KSUN_TAG=${KSUN_TAG:-v3.4.2}
 SUKI_REPO=${SUKI_REPO:-https://github.com/SukiSU-Nova/SukiSU-Nova}
 SUKI_REF=${SUKI_REF:-5a3ec4145059ed2c4f22c70a16a28a616e104c33}   # builtin-new 2026-11-16 (UAPI 6 = manager v3.0.0)
-SUKI_VERSION=${SUKI_VERSION:-30007}; SUKI_TAG=${SUKI_TAG:-v3.0.0}  # upstream formula: 30000 + main commits (4008) - 4001
+SUKI_VERSION=${SUKI_VERSION:-30007}; SUKI_TAG=${SUKI_TAG:-v3.0.0}
 DEFC=$C/arch/arm64/configs/gki_defconfig
-ALL_STAGES=(brand misc net cifs ntsync bbg bbrv3 perf opt lz4 clang18 clang20 ksun fqcodel autofdo)   # + opt-in: lean, version
+
+ALL_STAGES=(
+  brand misc net cifs ntsync bbg bbrv3 perf opt lz4 clang20 ksun fq
+  sched_mm_power cpuidle_fix booster_fix cpufreq_fix
+  lazy_rcu erofs_lz4_neon crypto_ce_neon susfs_nolog droidspaces
+)
+
+TMP_PATHS=()
+cleanup_tmp(){
+  [ ${#TMP_PATHS[@]} -gt 0 ] || return 0
+  local p
+  for p in "${TMP_PATHS[@]}"; do
+    [ -n "$p" ] && rm -rf "$p"
+  done
+}
+trap cleanup_tmp EXIT INT TERM
+
+mktemp_dir(){
+  local d; d=$(mktemp -d)
+  TMP_PATHS+=("$d")
+  printf '%s\n' "$d"
+}
 
 say(){ printf '\n\033[1;36m[%s] %s\033[0m\n' "$BRAND" "$*"; }
 die(){ printf '\n\033[1;31m[ERROR] %s\033[0m\n' "$*"; exit 1; }
 [ -e "$C/.git" ] || die "no kernel git at $C"
 
-setcfg(){   # setcfg CONFIG_X y|n|"value"
+setcfg(){   # setcfg CONFIG_X y|n|"value"  (replaces existing line in place, else appends)
   local k=$1 v=$2 line
   if [ "$v" = n ]; then line="# $k is not set"; else line="$k=$v"; fi
-  sed -i "/^$k=/d; /^# $k is not set/d" "$DEFC"
-  echo "$line" >> "$DEFC"
+  python3 - "$DEFC" "$k" "$line" <<'PY'
+import re, sys
+path, key, line = sys.argv[1:]
+with open(path, "r", encoding="utf-8") as f:
+    lines = f.read().splitlines()
+pat = re.compile(rf"^(?:{re.escape(key)}=.*|# {re.escape(key)} is not set)$")
+out, replaced = [], False
+for ln in lines:
+    if pat.match(ln):
+        if not replaced:
+            out.append(line)
+            replaced = True
+    else:
+        out.append(ln)
+if not replaced:
+    out.append(line)
+with open(path, "w", encoding="utf-8", newline="\n") as f:
+    f.write("\n".join(out) + "\n")
+PY
 }
-commit(){ git -C "$C" add -A; git -C "$C" commit -qm "$1"; say "committed: $(git -C "$C" log -1 --format='%h %s')"; }
-kp(){ [ -d "$KP/.git" ] || git clone -q --depth 1 "$KP_REPO" "$KP"; }
+
+commit(){
+  git -C "$C" add -A
+  if git -C "$C" diff --cached --quiet; then
+    say "no changes to commit for: $1"
+    return 0
+  fi
+  git -C "$C" commit -qm "$1"
+  say "committed: $(git -C "$C" log -1 --format='%h %s')"
+}
+
+kp(){
+  if [ ! -e "$KP/.git" ]; then
+    git clone -q --depth 1 "$KP_REPO" "$KP"
+  fi
+  if [ -n "$KP_REF" ]; then
+    git -C "$KP" fetch -q --depth 1 origin "$KP_REF" 2>/dev/null || git -C "$KP" fetch -q origin
+    git -C "$KP" checkout -q -f "$KP_REF"
+  fi
+}
+
 apply(){    # apply <patch> : must apply cleanly (no fuzz > default, no rejects)
   ( cd "$C" && patch -p1 --forward --no-backup-if-mismatch < "$1" ) || die "patch failed: $1"
   [ -z "$(cd "$C" && find . -name '*.rej' -print -quit)" ] || die "rejects after $1"
 }
 
+add_feature(){   # idempotently append token to SINA_FEATURES in kernel/sina.c
+  local tok=$1 f="$C/kernel/sina.c"
+  [ -f "$f" ] || die "missing $f (run brand stage first)"
+  python3 - "$f" "$tok" <<'PY'
+import re, sys
+path, tok = sys.argv[1:]
+with open(path, "r", encoding="utf-8") as f:
+    src = f.read()
+m = re.search(r'^(#define SINA_FEATURES ")([^"]*)(")$', src, re.M)
+if not m:
+    sys.exit(f"SINA_FEATURES not found in {path}")
+tokens = m.group(2).split()
+if tok not in tokens:
+    tokens.append(tok)
+updated = src[:m.start()] + m.group(1) + " ".join(tokens) + m.group(3) + src[m.end():]
+with open(path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(updated)
+PY
+}
+
+del_feature(){   # remove token from SINA_FEATURES if present
+  local tok=$1 f="$C/kernel/sina.c"
+  [ -f "$f" ] || return 0
+  python3 - "$f" "$tok" <<'PY'
+import re, sys
+path, tok = sys.argv[1:]
+with open(path, "r", encoding="utf-8") as f:
+    src = f.read()
+m = re.search(r'^(#define SINA_FEATURES ")([^"]*)(")$', src, re.M)
+if not m:
+    sys.exit(0)
+tokens = [t for t in m.group(2).split() if t != tok]
+updated = src[:m.start()] + m.group(1) + " ".join(tokens) + m.group(3) + src[m.end():]
+with open(path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(updated)
+PY
+}
+
+replace_feature(){   # replace old token with new token in place (or append new if old absent, idempotently)
+  local old=$1 new=$2 f="$C/kernel/sina.c"
+  [ -f "$f" ] || die "missing $f (run brand stage first)"
+  python3 - "$f" "$old" "$new" <<'PY'
+import re, sys
+path, old, new = sys.argv[1:]
+with open(path, "r", encoding="utf-8") as f:
+    src = f.read()
+m = re.search(r'^(#define SINA_FEATURES ")([^"]*)(")$', src, re.M)
+if not m:
+    sys.exit(f"SINA_FEATURES not found in {path}")
+tokens = m.group(2).split()
+out = []
+placed = False
+for t in tokens:
+    if t == old:
+        if not placed and new not in out:
+            out.append(new)
+            placed = True
+    elif t == new:
+        if not placed:
+            out.append(new)
+            placed = True
+    else:
+        out.append(t)
+if not placed:
+    out.append(new)
+updated = src[:m.start()] + m.group(1) + " ".join(out) + m.group(3) + src[m.end():]
+with open(path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(updated)
+PY
+}
+
+append_localversion_suffix(){   # idempotently append -<suffix> to echo "$res-<BRAND>-v..." line
+  local suffix=$1 f="$C/scripts/setlocalversion"
+  python3 - "$f" "$BRAND" "$suffix" <<'PY'
+import re, sys
+path, brand, suffix = sys.argv[1:]
+with open(path, "r", encoding="utf-8") as f:
+    src = f.read()
+pat = re.compile(rf'^(echo "\$res-{re.escape(brand)}-v[0-9.]+(?:-[A-Za-z0-9._]+)*)"$', re.M)
+m = pat.search(src)
+if not m:
+    sys.exit(f"could not find -$brand-v... echo line in {path}")
+head = m.group(1)
+parts = head.split("-")
+if suffix in parts[2:]:
+    sys.exit(0)
+updated = src[:m.start()] + f'{head}-{suffix}"' + src[m.end():]
+with open(path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(updated)
+PY
+}
+
+# ------------------------------------------------------------------------------------------------ base (opt-in)
+stage_base(){
+  say "base: apply 6.1.176 TechAmethyst+SUSFS v2.4.0 base and DRM flicker revert"
+  git -C "$C" am "$REPO/patches/base-6.1.176-techamethyst-susfs.patch" \
+                 "$REPO/patches/revert-drm-valid-clones-check.patch" \
+    || die "git am failed for base patches"
+  say "base applied: $(git -C "$C" log -1 --format='%h %s')"
+}
 
 # ------------------------------------------------------------------------------------------------ brand
 stage_brand(){
-  say "brand: -$BRAND-$SINA_VER"
-  grep -qE '^echo "\$res-TechAmethyst-v[0-9.]+"$' "$C/scripts/setlocalversion" || die "setlocalversion: TechAmethyst suffix not found"
-  sed -i -E "s/^echo \"\\\$res-TechAmethyst-v[0-9.]+\"\$/echo \"\$res-$BRAND-$SINA_VER\"/" "$C/scripts/setlocalversion"
-  git -C "$C" mv kernel/techamethyst.c kernel/sina.c
-  sed -i 's/^obj-y += techamethyst.o$/obj-y += sina.o/' "$C/kernel/Makefile"
-  python3 - "$C/kernel/sina.c" "Sina Kernel $SINA_VER" <<'PY'
-import sys, re
-p, ver = sys.argv[1], sys.argv[2]
-s = open(p).read()
-s = s.replace("/* TechAmethyst status node: /sys/kernel/techamethyst/{version,features} */",
-              "/* Sina Kernel status node: /sys/kernel/sina/{version,features} (based on TechAmethyst) */")
-s = re.sub(r'"TechAmethyst v[0-9.]+"', '"%s"' % ver, s)
-# features string is regenerated by add_feature(); keep a placeholder marker
-s = re.sub(r'return sysfs_emit\(buf, "%s\\n", "ksu=[^"]*"\);', lambda m: r'return sysfs_emit(buf, "%s\n", SINA_FEATURES);', s)
-s = s.replace('kobject_create_and_add("techamethyst", kernel_kobj)', 'kobject_create_and_add("sina", kernel_kobj)')
-s = s.replace("techamethyst_init", "sina_init")
-s = s.replace("#include <linux/sysfs.h>\n", '#include <linux/sysfs.h>\n\n#define SINA_FEATURES "ksu susfs bbr ntfs3 wlblock tune"\n', 1)
-open(p, "w").write(s)
+  say "brand: -$BRAND-$SINA_VER (/sys/kernel/sina)"
+  python3 - "$C/scripts/setlocalversion" "$BRAND" "$SINA_VER" <<'PY'
+import re, sys
+path, brand, ver = sys.argv[1:]
+with open(path, "r", encoding="utf-8") as f:
+    src = f.read()
+pat = re.compile(r'^echo "\$res-(?:TechAmethyst|BluedMC|' + re.escape(brand) + r')-v[0-9.]+((?:-[A-Za-z0-9._]+)*)"$', re.M)
+m = pat.search(src)
+if not m:
+    sys.exit(f"setlocalversion: known brand suffix not found in {path}")
+suffix = m.group(1)
+updated = src[:m.start()] + f'echo "$res-{brand}-{ver}{suffix}"' + src[m.end():]
+with open(path, "w", encoding="utf-8", newline="\n") as f:
+    f.write(updated)
 PY
+  if [ -f "$C/kernel/techamethyst.c" ]; then
+    git -C "$C" mv kernel/techamethyst.c kernel/sina.c
+    sed -i 's/^obj-y += techamethyst\.o$/obj-y += sina.o/' "$C/kernel/Makefile"
+  elif [ -f "$C/kernel/bluedmc.c" ]; then
+    git -C "$C" mv kernel/bluedmc.c kernel/sina.c
+    sed -i 's/^obj-y += bluedmc\.o$/obj-y += sina.o/' "$C/kernel/Makefile"
+  elif [ ! -f "$C/kernel/sina.c" ]; then
+    die "expected kernel/techamethyst.c, kernel/bluedmc.c, or kernel/sina.c"
+  fi
+  python3 - "$C/kernel/sina.c" "$BRAND_NAME $SINA_VER" <<'PY'
+import re, sys
+p, ver = sys.argv[1], sys.argv[2]
+with open(p, "r", encoding="utf-8") as f:
+    s = f.read()
+
+# Preserve existing feature list when rebranding an existing BluedMC/Sina file
+existing = None
+m_feat = re.search(r'^#define (?:BLUEDMC|SINA)_FEATURES "([^"]*)"$', s, re.M)
+if m_feat:
+    tokens = [t for t in m_feat.group(1).split() if t not in ("autofdo", "clang18")]
+    existing = " ".join(tokens)
+
+features = existing if existing else "ksu susfs bbr ntfs3 wlblock tune"
+out = f'''// SPDX-License-Identifier: GPL-2.0
+/* {ver.rsplit(" ", 1)[0]} status node: /sys/kernel/sina/{{version,features}} */
+#include <linux/init.h>
+#include <linux/kobject.h>
+#include <linux/sysfs.h>
+
+#define SINA_FEATURES "{features}"
+
+static ssize_t version_show(struct kobject *k, struct kobj_attribute *a, char *buf)
+{{
+\treturn sysfs_emit(buf, "%s\\n", "{ver}");
+}}
+
+static ssize_t features_show(struct kobject *k, struct kobj_attribute *a, char *buf)
+{{
+\treturn sysfs_emit(buf, "%s\\n", SINA_FEATURES);
+}}
+
+static struct kobj_attribute sina_version_attr = __ATTR_RO(version);
+static struct kobj_attribute sina_features_attr = __ATTR_RO(features);
+
+static struct attribute *sina_attrs[] = {{
+\t&sina_version_attr.attr,
+\t&sina_features_attr.attr,
+\tNULL,
+}};
+
+static const struct attribute_group sina_group = {{
+\t.attrs = sina_attrs,
+}};
+
+static int __init sina_init(void)
+{{
+\tstruct kobject *kobj = kobject_create_and_add("sina", kernel_kobj);
+
+\tif (!kobj)
+\t\treturn -ENOMEM;
+\treturn sysfs_create_group(kobj, &sina_group);
+}}
+late_initcall(sina_init);
+'''
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(out)
+PY
+  grep -q '^obj-y += sina\.o$' "$C/kernel/Makefile" || die "kernel/Makefile missing sina.o"
   grep -q 'SINA_FEATURES);' "$C/kernel/sina.c" || die "status node rewrite failed"
   commit "$BRAND: brand -$BRAND-$SINA_VER, /sys/kernel/sina status node"
 }
-add_feature(){ sed -i "s/^#define SINA_FEATURES \"\(.*\)\"$/#define SINA_FEATURES \"\1 $1\"/" "$C/kernel/sina.c"; }
 
 # ------------------------------------------------------------------------------------------------ misc
 stage_misc(){
@@ -147,7 +383,7 @@ stage_ntsync(){
 # ------------------------------------------------------------------------------------------------ bbg
 stage_bbg(){
   say "bbg: Baseband Guard @ $BBG_REF"
-  local B; B=$(mktemp -d)
+  local B; B=$(mktemp_dir)
   git clone -q "$BBG_REPO" "$B/bbg"; git -C "$B/bbg" checkout -q "$BBG_REF"
   local rev; rev=$(git -C "$B/bbg" rev-parse --short HEAD)
   # copy (not symlink like setup.sh) so the tree is self-contained in git and in Bazel's sandbox
@@ -161,10 +397,8 @@ stage_bbg(){
       "$C/security/Kconfig" > "$C/security/Kconfig.tmp" && mv "$C/security/Kconfig.tmp" "$C/security/Kconfig"
   fi
   grep -q "#define DEFINE_LSM(lsm)" "$C/include/linux/lsm_hooks.h" || die "no DEFINE_LSM: BBG would need SELinux struct edits"
-  # add baseband_guard to the default LSM order (same edit as the WildKernels action)
   sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' "$C/security/Kconfig"
   grep -q 'selinux,baseband_guard' "$C/security/Kconfig" || die "LSM default not updated"
-  # gki_defconfig may pin CONFIG_LSM; keep it in sync
   if grep -q '^CONFIG_LSM=' "$DEFC"; then sed -i '/^CONFIG_LSM=/{/baseband_guard/! s/selinux/selinux,baseband_guard/}' "$DEFC"; fi
   setcfg CONFIG_BBG y
   add_feature bbg
@@ -185,76 +419,89 @@ stage_bbrv3(){
 }
 
 # ------------------------------------------------------------------------------------------------ perf
-# WildKernels "Perf" set, minus patches that would change exported struct layouts. Each candidate is
-# applied; KMI is then gated as a whole. PERF_SKIP="a.patch b.patch" drops patches after a gate failure.
+# WildKernels "Perf" set, minus patches that are buggy, harmful, no-ops on arm64, or change KMI structs.
 PERF_PATCHES=(optimized_mem_operations reduce_cache_pressure mem_opt_prefetch optimise_memcmp
   minimise_wakeup_time int_sqrt reduce_gc_thread_sleep_time add_timeout_wakelocks_globally
   f2fs_reduce_congestion reduce_freeze_timeout clear_page_16bytes_align avoid_extra_s2idle_wake_attempts
   disable_cache_hot_buddy f2fs_enlarge_min_fsync_blocks increase_ext4_default_commit_age
   increase_sk_mem_packets reduce_pci_pme_wakeups silence_irq_cpu_logspam silence_system_logspam
   file_struct_8bytes_align)
-# Skipped by default (behaviour, not KMI):
-#   add_timeout_wakelocks_globally  every userspace /sys/power/wake_lock expires after 500 ms
-#   reduce_freeze_timeout           1 s freeze timeout, Android override ignored; amethyst vendor
-#                                   drivers (icnss) are already slow to suspend
-PERF_SKIP=${PERF_SKIP-add_timeout_wakelocks_globally reduce_freeze_timeout}
+# Skipped by default:
+#   add_timeout_wakelocks_globally  expires every userspace /sys/power/wake_lock after 500 ms
+#   reduce_freeze_timeout           1 s freeze timeout; amethyst vendor drivers (icnss) suspend slowly
+#   int_sqrt                        correctness bug for x >= 2^62 + slow loop replacing CLZ + inline EXPORT_SYMBOL
+#   mem_opt_prefetch                unconditional prfm pldl1strm before size check on tiny copies
+#   silence_system_logspam          silently drops /dev/kmsg lines mentioning healthd/logd/dashd
+#   reduce_gc_thread_sleep_time     10x more aggressive urgent F2FS GC (500ms -> 50ms) on UFS 2.2
+#   increase_ext4_default_commit_age increases ext4 metadata data-loss window 6x (5s -> 30s)
+#   optimized_mem_operations        100% compiled out on arm64 (__HAVE_ARCH_MEM{CPY,MOVE,SET})
+#   file_struct_8bytes_align        no-op on 64-bit struct file; touches KMI header unnecessarily
+DEFAULT_PERF_SKIP="add_timeout_wakelocks_globally reduce_freeze_timeout int_sqrt mem_opt_prefetch silence_system_logspam reduce_gc_thread_sleep_time increase_ext4_default_commit_age optimized_mem_operations file_struct_8bytes_align"
+PERF_SKIP=${PERF_SKIP-$DEFAULT_PERF_SKIP}
 stage_perf(){
-  say "perf: WildKernels performance patches"
+  say "perf: WildKernels performance patches (filtered)"
   kp
-  local p applied=()
+  local p applied=() tmpdir wakeup_bak
+  tmpdir=$(mktemp_dir)
   for p in "${PERF_PATCHES[@]}"; do
     [[ " ${PERF_SKIP:-} " == *" $p "* ]] && { echo "  - skip $p"; continue; }
-    if [ "$p" = avoid_extra_s2idle_wake_attempts ]; then   # same pre-step as the WildKernels action
+    wakeup_bak=""
+    if [ "$p" = avoid_extra_s2idle_wake_attempts ]; then
+      # Save wakeup.c before pre-step so a failed dry-run never leaks edits into the tree
+      wakeup_bak="$tmpdir/wakeup.c.orig"
+      cp "$C/drivers/base/power/wakeup.c" "$wakeup_bak"
       sed -i '/^void pm_system_wakeup(void)/,/^}/{ /suspend_abort_fs_sync();/d }' "$C/drivers/base/power/wakeup.c"
     fi
     if ( cd "$C" && patch -p1 --forward --dry-run -F3 < "$KP/common/$p.patch" >/dev/null 2>&1 ); then
-      ( cd "$C" && patch -p1 --forward -F3 --no-backup-if-mismatch -s < "$KP/common/$p.patch" ); applied+=("$p"); echo "  + $p"
+      ( cd "$C" && patch -p1 --forward -F3 --no-backup-if-mismatch -s < "$KP/common/$p.patch" )
+      applied+=("$p"); echo "  + $p"
+      [ -n "$wakeup_bak" ] && rm -f "$wakeup_bak"
     else
-      echo "  ~ $p does not apply on 6.1.172, skipped"
+      if [ -n "$wakeup_bak" ] && [ -f "$wakeup_bak" ]; then
+        mv "$wakeup_bak" "$C/drivers/base/power/wakeup.c"
+      fi
+      echo "  ~ $p does not apply on current kernel base, skipped"
     fi
   done
+  rm -rf "$tmpdir"
   [ -z "$(cd "$C" && find . -name '*.rej' -print -quit)" ] || die "rejects in perf set"
   add_feature perf
-  commit "$BRAND: perf WildKernels performance patches
+  commit "$BRAND: perf WildKernels performance patches (filtered)
 
 Applied: ${applied[*]}"
 }
 
 # ------------------------------------------------------------------------------------------------ opt
 # Compiler tuning for SM7635 (4x Cortex-A520 + 4x Cortex-A720, Armv9.2-A):
-# - The AOSP clang pinned by the manifest (r487747c, clang 17.0.2) has no cortex-a720 model, so
-#   TechAmethyst's $(call cc-option,-mtune=cortex-a720) was silently dropped. Use -mtune=cortex-a710,
-#   the A720's predecessor and the closest scheduling model available. -mtune changes scheduling only.
-# - No -mcpu/-march: Armv8.3+ would let clang emit non-hint PAC instructions (retaa, ...), which is an
-#   early-boot hazard for the kernel; not worth a bootloop.
-# - (-O3 was used up to v1.4; the kernel default -O2 since.) Full LTO (instead of thin) is chosen at build time (LTO=full).
-# None of this changes genksyms input, so symbol CRCs are unaffected (checked by the gate).
+# - Use cc-option cortex-a720 with cortex-a710 fallback so clang 18/20 gets the A720 scheduling model
+#   while older clang 17 still falls back cleanly. Scheduling only; ISA unchanged.
+# - Keep the kernel default -O2 (no -O3). Full LTO is chosen at build time (LTO=full).
 stage_opt(){
-  say "opt: -mtune=cortex-a710 (kernel default -O2; -O3 dropped after v1.4)"
+  say "opt: -mtune=cortex-a720 (fallback cortex-a710), kernel default -O2"
   local M=$C/arch/arm64/Makefile
-  python3 - "$M" <<'PY'
+  python3 - "$M" "$BRAND_NAME" <<'PY'
 import sys
-p = sys.argv[1]; s = open(p).read()
+p, brand_name = sys.argv[1:]
+with open(p, "r", encoding="utf-8") as f:
+    s = f.read()
 old = "# TechAmethyst: tune instruction scheduling for SM7635 (Cortex-A720 + A520); ISA unchanged\nKBUILD_CFLAGS += $(call cc-option,-mtune=cortex-a720)\n"
-if old not in s: sys.exit("TechAmethyst tune block not found")
-new = ("# Sina Kernel: SM7635 (Cortex-A720 + A520). clang 17 has no cortex-a720 model -> tune for cortex-a710.\n"
-       "# Scheduling only; ISA unchanged.\n"
-       "KBUILD_CFLAGS += -mtune=cortex-a710\n")
-open(p, "w").write(s.replace(old, new))
+new = (f"# {brand_name}: SM7635 (Cortex-A720 + A520) instruction scheduling; ISA unchanged (-O2 default).\n"
+       "KBUILD_CFLAGS += $(call cc-option,-mtune=cortex-a720,-mtune=cortex-a710)\n")
+if old in s:
+    s = s.replace(old, new, 1)
+elif "mtune=cortex-a720,-mtune=cortex-a710" not in s:
+    sys.exit("TechAmethyst tune block not found in arch/arm64/Makefile")
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(s)
 PY
   add_feature opt
-  commit "$BRAND: opt -mtune=cortex-a710 for SM7635
-
-clang r487747c has no cortex-a720 model, so the inherited cc-option
--mtune=cortex-a720 was a no-op."
+  add_feature o2
+  commit "$BRAND: opt -mtune=cortex-a720 (fallback a710) with -O2 for SM7635"
 }
 
 # ------------------------------------------------------------------------------------------------ lz4
-# LZ4 v1.10.0 (lib/lz4) + the arm64 NEON "lz4armv8" decompressor, ported to android14-6.1 by yuhangle
-# (github.com/yuhangle/Action_OneplusAce3v_SukiSU, 276937a6). HyperOS uses lz4 for zram, and this
-# code is built into the kernel. No stock vendor/system_dlkm module imports any LZ4 symbol (KMI-safe).
-# The NEON path only runs when may_use_simd(), stays 128 bytes away from both buffer ends, and
-# finishes with the bounds-checked C decoder.
+# LZ4 v1.10.0 (lib/lz4) + arm64 NEON "lz4armv8" decompressor (zram/f2fs/incfs).
+# EROFS wiring is done separately in stage_erofs_lz4_neon (with maptype != 3 safety guard).
 stage_lz4(){
   say "lz4: v1.10.0 + arm64 NEON decompression"
   apply "$REPO/patches/lz4-1.10.0-arm64-neon-6.1.patch"
@@ -262,42 +509,11 @@ stage_lz4(){
   commit "$BRAND: lz4 LZ4 v1.10.0 + arm64 NEON decompressor
 
 Port by yuhangle (Action_OneplusAce3v_SukiSU 276937a6) of upstream LZ4
-v1.10.0 and the lz4armv8 NEON decompressor. Used by zram (HyperOS: lz4),
+v1.10.0 and the lz4armv8 NEON decompressor. Used by zram (with tools/zram_lz4.sh),
 f2fs compression and incfs. No stock module imports LZ4 symbols."
 }
 
-# ------------------------------------------------------------------------------------------------ lean
-# Opt-in. Turns off runtime hardening *defaults* (no struct/ABI change; all are static keys or
-# boot defaults). Expected gain: <1% typical, up to ~3% in syscall/allocation-heavy loads.
-# Cost: no zero-on-alloc (uninitialised-memory leaks possible again), no per-syscall kernel stack
-# offset randomisation, no KFENCE sampling.
-stage_lean(){
-  say "lean: init_on_alloc off, kstack offset randomisation off, KFENCE off"
-  setcfg CONFIG_INIT_ON_ALLOC_DEFAULT_ON n
-  setcfg CONFIG_RANDOMIZE_KSTACK_OFFSET_DEFAULT n
-  setcfg CONFIG_KFENCE_SAMPLE_INTERVAL 0
-  add_feature lean
-  sed -i -E "s/^(echo \"\\\$res-$BRAND-v[0-9.]+)\"\$/\1-lean\"/" "$C/scripts/setlocalversion"
-  grep -q -- '-lean"$' "$C/scripts/setlocalversion" || die "could not add -lean suffix"
-  commit "$BRAND: lean drop init_on_alloc / kstack-offset / KFENCE defaults (opt-in)"
-}
-
-# ------------------------------------------------------------------------------------------------ version
-stage_version(){
-  say "version: -> $SINA_VER"
-  sed -i -E "s/^echo \"\\\$res-$BRAND-v[0-9.]+\"\$/echo \"\$res-$BRAND-$SINA_VER\"/" "$C/scripts/setlocalversion"
-  grep -q "^echo \"\\\$res-$BRAND-$SINA_VER\"\$" "$C/scripts/setlocalversion" || die "setlocalversion not updated"
-  sed -i -E "s/\"Sina Kernel v[0-9.]+\"/\"Sina Kernel $SINA_VER\"/" "$C/kernel/sina.c"
-  grep -q "\"Sina Kernel $SINA_VER\"" "$C/kernel/sina.c" || die "status node version not updated"
-  commit "$BRAND: version $SINA_VER"
-}
-
-# ------------------------------------------------------------------------------------------------ clang18
-# AOSP clang r522817 (clang 18.0.1, the android15-6.6 GKI compiler) instead of r487747c
-# (17.0.2). Gains a real Cortex-A720 scheduling model. Symbol CRCs come from genksyms (source level) and
-# KCFI type hashes are stable across clang versions, so prebuilt vendor modules still match; the KMI gate
-# checks the CRCs. Needs prebuilts/clang/host/linux-x86/clang-r522817 + "r522817" in kleaf/versions.bzl
-# (scripts/build.sh setup_clang18 does both).
+# ------------------------------------------------------------------------------------------------ clang18 (opt-in legacy)
 stage_clang18(){
   say "clang18: CLANG_VERSION=r522817, -mtune=cortex-a720"
   grep -q '^CLANG_VERSION=r487747c$' "$C/build.config.constants" || die "unexpected CLANG_VERSION"
@@ -308,110 +524,63 @@ stage_clang18(){
   commit "$BRAND: clang18 build with AOSP clang r522817, -mtune=cortex-a720"
 }
 
-# ------------------------------------------------------------------------------------------------ o2
-# v1.0-v1.4 were built with -O3 on top of the kernel's -O2 (CC_OPTIMIZE_FOR_PERFORMANCE). This removes
-# it from such a tree; new trees from stage_opt no longer get it.
-stage_o2(){
-  say "o2: drop -O3 (back to the kernel default -O2)"
-  grep -q '^KBUILD_CFLAGS += -O3$' "$C/arch/arm64/Makefile" || die "no -O3 line in arch/arm64/Makefile"
-  sed -i '/^KBUILD_CFLAGS += -O3$/d' "$C/arch/arm64/Makefile"
-  commit "$BRAND: o2 drop -O3, build with the kernel default -O2"
+# ------------------------------------------------------------------------------------------------ clang20
+# Needs prebuilts/clang/host/linux-x86/clang-r547379 registered with Kleaf (scripts/build.sh setup_clang).
+stage_clang20(){
+  say "clang20: CLANG_VERSION=r547379"
+  grep -qE '^CLANG_VERSION=r(487747c|522817|547379)$' "$C/build.config.constants" \
+    || die "unexpected CLANG_VERSION in build.config.constants"
+  sed -i -E 's/^CLANG_VERSION=r[0-9]+[a-z]?$/CLANG_VERSION=r547379/' "$C/build.config.constants"
+  sed -i 's/^KBUILD_CFLAGS += -mtune=cortex-a710$/KBUILD_CFLAGS += $(call cc-option,-mtune=cortex-a720,-mtune=cortex-a710)/' "$C/arch/arm64/Makefile"
+  replace_feature clang18 clang20
+  commit "$BRAND: clang20 build with AOSP clang r547379 (clang 20.0.0)"
 }
 
-# ------------------------------------------------------------------------------------------------ fqcodel
-# The kernel default is pfifo_fast; HyperOS/manager apps set net.core.default_qdisc only after wlan0
-# already has its queues, so Wi-Fi stays on a plain FIFO. Setting the default at build time fixes that.
+# ------------------------------------------------------------------------------------------------ o2 (opt-in)
+stage_o2(){
+  say "o2: drop legacy -O3 (back to kernel default -O2)"
+  sed -i '/^KBUILD_CFLAGS += -O3$/d' "$C/arch/arm64/Makefile"
+  add_feature o2
+  commit "$BRAND: o2 drop -O3, build with kernel default -O2"
+}
+
+# ------------------------------------------------------------------------------------------------ fq
+# Pairs with DEFAULT_BBR3=y for per-flow EDT pacing without TCP internal hrtimer fallback.
+# Keeps CONFIG_NET_SCH_FQ_CODEL=y built in for optional runtime selection.
+stage_fq(){
+  say "fq: default qdisc fq (BBRv3 EDT pacing; fq_codel remains built in)"
+  setcfg CONFIG_NET_SCH_FQ y
+  setcfg CONFIG_NET_SCH_FQ_CODEL y
+  setcfg CONFIG_NET_SCH_DEFAULT y
+  setcfg CONFIG_DEFAULT_FQ_CODEL n
+  setcfg CONFIG_DEFAULT_FQ y
+  replace_feature fqcodel fq
+  commit "$BRAND: net set default qdisc to fq for BBRv3"
+}
+
+# ------------------------------------------------------------------------------------------------ fqcodel (opt-in)
 stage_fqcodel(){
   say "fqcodel: default qdisc fq_codel"
   setcfg CONFIG_NET_SCH_FQ_CODEL y
   setcfg CONFIG_NET_SCH_DEFAULT y
+  setcfg CONFIG_DEFAULT_FQ n
   setcfg CONFIG_DEFAULT_FQ_CODEL y
-  add_feature fqcodel
+  replace_feature fq fqcodel
   commit "$BRAND: fqcodel default qdisc fq_codel"
 }
 
-# ------------------------------------------------------------------------------------------------ sukisu
-# Replaces drivers/kernelsu (KernelSU-Next) with SukiSU Nova's in-kernel "builtin-new" line, which builds on
-# the same SUSFS v2.4.0 kernel hooks the ksun stage installs. Its Makefile asks the GitHub API and git for
-# the version at build time; that is replaced by fixed values so builds are offline and reproducible.
-stage_sukisu(){
-  say "sukisu: SukiSU Nova $SUKI_TAG (${SUKI_REF:0:8}, $SUKI_VERSION)"
-  grep -q 'SUSFS_VERSION "v2.4.0"' "$C/include/linux/susfs.h" || die "sukisu needs the ksun stage (SUSFS v2.4.0) first"
-  local k; k=$(mktemp -d)
-  git -C "$k" init -q && git -C "$k" fetch -q --depth 1 "$SUKI_REPO" "$SUKI_REF" || die "fetch $SUKI_REPO $SUKI_REF"
-  rm -rf "$C/drivers/kernelsu" && mkdir "$C/drivers/kernelsu"
-  git -C "$k" archive FETCH_HEAD kernel | tar -x -C "$C/drivers/kernelsu" --strip-components=1
-  rm -rf "$k"
-  python3 - "$C/drivers/kernelsu/Makefile" "$SUKI_VERSION" "$SUKI_TAG-${SUKI_REF:0:8}@builtin-new" <<'PY'
-import re, sys
-p, ver, full = sys.argv[1:]
-s = open(p).read()
-a = s.index("git_short_sha    =")
-b = s.index("KSU_VERSION_FULL :=")
-b = s.index("\n", b) + 1
-s = s[:a] + "# Sina Kernel: fixed version (no git/GitHub API calls at build time)\nKSU_VERSION     := %s\nKSU_VERSION_FULL := %s\n" % (ver, full) + s[b:]
-assert "curl" not in s.split("$(info -- $(REPO_NAME) version")[0].split("Sina Kernel: fixed")[1]
-open(p, "w").write(s)
-PY
-  grep -q "^KSU_VERSION     := $SUKI_VERSION$" "$C/drivers/kernelsu/Makefile" || die "version not pinned"
-  for o in KDP RKP DEFEX NO_PATCH_TEXT; do sed -i "/CONFIG_KSU_SAMSUNG_$o/d" "$DEFC"; done   # KernelSU-Next only
-  setcfg CONFIG_KSU_SUSFS_INLINE_HOOK y
-  setcfg CONFIG_KPM n           # KPM needs a post-build Image patcher; not used
-  sed -i -E "s/^(echo \"\\\$res-$BRAND-v[0-9.]+)\"\$/\1-SukiSU\"/" "$C/scripts/setlocalversion"
-  grep -q -- "-SukiSU\"$" "$C/scripts/setlocalversion" || die "setlocalversion not updated"
-  sed -i 's/^#define SINA_FEATURES "ksu /#define SINA_FEATURES "sukisu /' "$C/kernel/sina.c"
-  commit "$BRAND: sukisu SukiSU Nova $SUKI_TAG (${SUKI_REF:0:8}) instead of KernelSU-Next"
-}
-
-# ------------------------------------------------------------------------------------------------ clang20
-# Needs prebuilts/clang/host/linux-x86/clang-r547379 registered with Kleaf (scripts/build.sh setup_clang20).
-stage_clang20(){
-  say "clang20: CLANG_VERSION=r547379"
-  grep -q '^CLANG_VERSION=r522817$' "$C/build.config.constants" || die "clang20 goes on top of clang18 (CLANG_VERSION=r522817)"
-  sed -i 's/^CLANG_VERSION=r522817$/CLANG_VERSION=r547379/' "$C/build.config.constants"
-  add_feature clang20
-  commit "$BRAND: clang20 build with AOSP clang r547379 (clang 20.0.0)"
-}
-
-# ------------------------------------------------------------------------------------------------ autofdo
-# Experimental. Same flags as upstream scripts/Makefile.autofdo (Linux 6.13), minus
-# -fsplit-machine-functions (6.1's linker script has no .text.split.* placement).
-stage_autofdo(){
-  AFDO_PROFILE=${AFDO_PROFILE:-$REPO/profiles/bluedmc.afdo}
-  [ -f "$AFDO_PROFILE" ] || die "no AutoFDO profile at $AFDO_PROFILE (see docs/AUTOFDO.md)"
-  say "autofdo: $AFDO_PROFILE"
-  cp "$AFDO_PROFILE" "$C/bluedmc.afdo"
-  cat >> "$C/arch/arm64/Makefile" <<'MK'
-
-# BluedMC AutoFDO (sample profile from amethyst, see docs/AUTOFDO.md in the BluedMC repo)
-ifneq ($(wildcard $(srctree)/bluedmc.afdo),)
-KBUILD_CFLAGS += -fdebug-info-for-profiling -fprofile-sample-use=$(srctree)/bluedmc.afdo -ffunction-sections
-KBUILD_LDFLAGS += --lto-sample-profile=$(srctree)/bluedmc.afdo
-endif
-MK
-  add_feature autofdo
-  [ "${AFDO_SUFFIX:-0}" = 1 ] && \
-    sed -i -E "s/^(echo \"\\\$res-$BRAND-v[0-9.]+[a-z0-9-]*)\"\$/\1-afdo\"/" "$C/scripts/setlocalversion"
-  commit "$BRAND: autofdo build with amethyst sample profile ($(sha256sum "$AFDO_PROFILE" | cut -c1-12))"
-}
-
 # ------------------------------------------------------------------------------------------------ ksun
-# KernelSU-Next + SUSFS update. The kernel-side SUSFS v2.4.0 hooks (susfs4ksu gki-android14-6.1 f76b81f,
-# rebased onto 6.1.138) are a diff against TechAmethyst v1.2's SUSFS v2.3.0 files; drivers/kernelsu is
-# replaced by the pinned pershoot dev-susfs commit, the same pair WildKernels r23 ships its manager for.
+# KernelSU-Next v3.4.2 on top of the 6.1.176 base (SUSFS v2.4.0 hooks are already in
+# patches/base-6.1.176-techamethyst-susfs.patch).
 stage_ksun(){
   say "ksun: KernelSU-Next $KSUN_TAG ($KSUN_VERSION, ${KSUN_REF:0:7}) + SUSFS v2.4.0"
-  if grep -q 'SUSFS_VERSION "v2.4.0"' "$C/include/linux/susfs.h"; then
-    say "ksun: SUSFS v2.4.0 kernel hooks already present (newer base), only replacing drivers/kernelsu"
-  else
-    grep -q 'SUSFS_VERSION "v2.3.0"' "$C/include/linux/susfs.h" || die "expected TechAmethyst's SUSFS v2.3.0"
-    apply "$REPO/patches/susfs-v2.4.0-f76b81f-6.1.138.patch"
-  fi
-  local k; k=$(mktemp -d)
+  grep -q 'SUSFS_VERSION "v2.4.0"' "$C/include/linux/susfs.h" \
+    || die "SUSFS v2.4.0 kernel hooks not found (apply patches/base-6.1.176-techamethyst-susfs.patch first)"
+  local k; k=$(mktemp_dir)
   git -C "$k" init -q && git -C "$k" fetch -q --depth 1 "$KSUN_REPO" "$KSUN_REF" || die "fetch $KSUN_REPO $KSUN_REF"
   rm -rf "$C/drivers/kernelsu" && mkdir "$C/drivers/kernelsu"
   git -C "$k" archive FETCH_HEAD kernel | tar -x -C "$C/drivers/kernelsu" --strip-components=1
-  rm -f "$C/drivers/kernelsu/include/uapi" && mkdir "$C/drivers/kernelsu/include/uapi"   # symlink to ../../uapi upstream
+  rm -f "$C/drivers/kernelsu/include/uapi" && mkdir "$C/drivers/kernelsu/include/uapi"
   git -C "$k" archive FETCH_HEAD uapi | tar -x -C "$C/drivers/kernelsu/include/uapi" --strip-components=1
   rm -rf "$k" "$C/drivers/kernelsu/.clangd.example"
   sed -i "s/^KSU_VERSION_FALLBACK := .*/KSU_VERSION_FALLBACK := $KSUN_VERSION/; s/^KSU_VERSION_TAG_FALLBACK := .*/KSU_VERSION_TAG_FALLBACK := $KSUN_TAG/" "$C/drivers/kernelsu/Kbuild"
@@ -420,11 +589,313 @@ stage_ksun(){
   commit "$BRAND: ksun KernelSU-Next $KSUN_TAG (${KSUN_REF:0:7}) + SUSFS v2.4.0"
 }
 
-stages=("$@"); [ ${#stages[@]} -eq 0 ] && die "usage: $0 <stage>... | all   (stages: ${ALL_STAGES[*]})"
-[ "${stages[0]}" = all ] && stages=("${ALL_STAGES[@]}")
+# ------------------------------------------------------------------------------------------------ sched_mm_power
+# Applies the 26-commit scheduler/mm/power patch series (Sultan Alsawaf tweaks, booster lock,
+# page-cluster=0, low-battery cpufreq workaround, WQ_POWER_EFFICIENT_DEFAULT).
+stage_sched_mm_power(){
+  say "sched_mm_power: apply patches/v1.5-sched-mm-power.patch (26 commits)"
+  git -C "$C" am "$REPO/patches/v1.5-sched-mm-power.patch" || die "git am v1.5-sched-mm-power.patch failed"
+  add_feature wq_power_efficient
+  commit "$BRAND: record wq_power_efficient in SINA_FEATURES"
+}
+
+# ------------------------------------------------------------------------------------------------ cpuidle_fix
+# Guard cpu_pm_enter() with !__ret so __ret = -1 from need_resched() is not overwritten back to 0.
+stage_cpuidle_fix(){
+  say "cpuidle_fix: preserve need_resched() -1 return in __CPU_PM_CPU_IDLE_ENTER()"
+  python3 - "$C/include/linux/cpuidle.h" <<'PY'
+import sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    s = f.read()
+old = "\tif (!is_retention)\t\t\t\t\t\t\\\n\t\t__ret =  cpu_pm_enter();\t\t\t\t\\\n"
+new = "\tif (!__ret && !is_retention)\t\t\t\t\t\\\n\t\t__ret =  cpu_pm_enter();\t\t\t\t\\\n"
+if new in s:
+    sys.exit(0)
+if old not in s:
+    sys.exit(f"expected __CPU_PM_CPU_IDLE_ENTER block not found in {p}")
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(s.replace(old, new, 1))
+PY
+  commit "cpuidle: fix __CPU_PM_CPU_IDLE_ENTER() need_resched() overwrite"
+}
+
+# ------------------------------------------------------------------------------------------------ booster_fix
+# Cover HyperOS 3 boot/perf writers (init.kernel.pos, system_perf_ini) and return 0 instead of
+# -EPERM from swappiness_sysctl_handler() so init .rc scripts do not log permission errors.
+# Keeps vm_swappiness = 100 (intended for 12 GB ZRAM + LZ4).
+stage_booster_fix(){
+  say "booster_fix: HyperOS 3 task_is_booster() comms + return 0 instead of -EPERM"
+  python3 - "$C/include/linux/sched/task.h" "$C/mm/vmscan.c" <<'PY'
+import re, sys
+task_h, vmscan_c = sys.argv[1:]
+
+with open(task_h, "r", encoding="utf-8") as f:
+    s = f.read()
+if '"init.kernel.pos"' not in s:
+    pat = re.compile(
+        r'return !strcmp\(comm, "init"\) \|\|[ \t]*\n'
+        r'[ \t]*!strcmp\(comm, "NodeLooperThrea"\) \|\|[ \t]*\n'
+        r'[ \t]*!strcmp\(comm, "init\.qcom\.post_"\);'
+    )
+    repl = (
+        'return !strcmp(comm, "init") ||\n'
+        '\t       !strcmp(comm, "NodeLooperThrea") ||\n'
+        '\t       !strcmp(comm, "init.qcom.post_") ||\n'
+        '\t       !strcmp(comm, "init.kernel.pos") ||\n'
+        '\t       !strcmp(comm, "system_perf_ini");'
+    )
+    s, n = pat.subn(repl, s, count=1)
+    if n != 1:
+        sys.exit(f"task_is_booster() pattern not found in {task_h}")
+    with open(task_h, "w", encoding="utf-8", newline="\n") as f:
+        f.write(s)
+
+with open(vmscan_c, "r", encoding="utf-8") as f:
+    v = f.read()
+old = "\tif (write && task_is_booster(current))\n\t\treturn -EPERM;\n"
+new = "\tif (write && task_is_booster(current))\n\t\treturn 0;\n"
+if new not in v:
+    if old not in v:
+        sys.exit(f"swappiness_sysctl_handler() -EPERM block not found in {vmscan_c}")
+    with open(vmscan_c, "w", encoding="utf-8", newline="\n") as f:
+        f.write(v.replace(old, new, 1))
+PY
+  commit "sched/mm: refine task_is_booster() for HyperOS 3 and return 0 instead of -EPERM"
+}
+
+# ------------------------------------------------------------------------------------------------ cpufreq_fix
+stage_cpufreq_fix(){
+  say "cpufreq_fix: use get_governor(\"walt\") to avoid spurious request_module"
+  python3 - "$C/drivers/cpufreq/cpufreq.c" <<'PY'
+import sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    s = f.read()
+old = '\t\twalt_available = cpufreq_parse_governor("walt");\n'
+new = '\t\twalt_available = get_governor("walt");\n'
+if new in s:
+    sys.exit(0)
+if old not in s:
+    sys.exit(f"expected walt_available line not found in {p}")
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(s.replace(old, new, 1))
+PY
+  commit "cpufreq: use get_governor(\"walt\") to avoid spurious request_module"
+}
+
+# ------------------------------------------------------------------------------------------------ lazy_rcu
+# gki_defconfig ships both CONFIG_RCU_LAZY=y and CONFIG_RCU_LAZY_DEFAULT_OFF=y, leaving Lazy RCU
+# inactive at boot despite rcu_nocbs=0-7. Disabling DEFAULT_OFF activates it with zero KMI impact.
+stage_lazy_rcu(){
+  say "lazy_rcu: enable Lazy RCU by default (CONFIG_RCU_LAZY_DEFAULT_OFF=n)"
+  setcfg CONFIG_RCU_LAZY y
+  setcfg CONFIG_RCU_LAZY_DEFAULT_OFF n
+  add_feature lazy_rcu
+  commit "rcu: enable Lazy RCU by default"
+}
+
+# ------------------------------------------------------------------------------------------------ erofs_lz4_neon
+# Wire EROFS decompression to ARM64 NEON LZ4 for non-in-place pclusters ONLY (maptype != 3, dip=false).
+# lz4armv8.S stp q0, q1 can overshoot dst by up to 62 bytes whereas EROFS in-place decompression
+# (maptype == 3) guarantees only a 48-byte margin for 4 KiB pclusters.
+stage_erofs_lz4_neon(){
+  say "erofs_lz4_neon: dispatch non-in-place EROFS pclusters (maptype != 3) to ARM64 NEON LZ4"
+  python3 - "$C/fs/erofs/decompressor.c" <<'PY'
+import sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    s = f.read()
+if "LZ4_arm64_decompress_safe" in s:
+    sys.exit(0)
+old = """\tif (rq->partial_decoding || !support_0padding)
+\t\tret = LZ4_decompress_safe_partial(src + inputmargin, out,
+\t\t\t\trq->inputsize, rq->outputsize, rq->outputsize);
+\telse
+\t\tret = LZ4_decompress_safe(src + inputmargin, out,
+\t\t\t\t\t  rq->inputsize, rq->outputsize);
+"""
+new = """#if defined(CONFIG_ARM64) && defined(CONFIG_KERNEL_MODE_NEON)
+\tif (maptype != 3) {
+\t\tif (rq->partial_decoding || !support_0padding)
+\t\t\tret = LZ4_arm64_decompress_safe_partial(src + inputmargin, out,
+\t\t\t\t\trq->inputsize, rq->outputsize, false);
+\t\telse
+\t\t\tret = LZ4_arm64_decompress_safe(src + inputmargin, out,
+\t\t\t\t\trq->inputsize, rq->outputsize, false);
+\t} else
+#endif
+\tif (rq->partial_decoding || !support_0padding)
+\t\tret = LZ4_decompress_safe_partial(src + inputmargin, out,
+\t\t\t\trq->inputsize, rq->outputsize, rq->outputsize);
+\telse
+\t\tret = LZ4_decompress_safe(src + inputmargin, out,
+\t\t\t\t\t  rq->inputsize, rq->outputsize);
+"""
+if old not in s:
+    sys.exit(f"expected LZ4_decompress_safe block not found in {p}")
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(s.replace(old, new, 1))
+PY
+  add_feature erofs_lz4_neon
+  commit "erofs: wire ARM64 NEON LZ4 decompression for non-in-place pclusters"
+}
+
+# ------------------------------------------------------------------------------------------------ crypto_ce_neon
+# All 3 drivers are KMI-safe; POLY1305_NEON invokes perlasm with $(PERL) exposed by Kleaf hermetic_tools.
+stage_crypto_ce_neon(){
+  say "crypto_ce_neon: enable ARM64 CE/NEON ChaCha20, Poly1305, and AES-CCM"
+  setcfg CONFIG_CRYPTO_CHACHA20_NEON y
+  setcfg CONFIG_CRYPTO_POLY1305_NEON y
+  setcfg CONFIG_CRYPTO_AES_ARM64_CE_CCM y
+  add_feature crypto_ce_neon
+  commit "arm64: configs: enable CE/NEON crypto drivers (ChaCha20, Poly1305, AES-CCM)"
+}
+
+# ------------------------------------------------------------------------------------------------ susfs_nolog
+# fs/susfs.c omits SUSFS_LOGI_RL / SUSFS_LOGE_RL in the #else branch of CONFIG_KSU_SUSFS_ENABLE_LOG.
+# Add the missing no-op stubs first, then disable CONFIG_KSU_SUSFS_ENABLE_LOG in gki_defconfig.
+stage_susfs_nolog(){
+  say "susfs_nolog: add SUSFS_LOG{I,E}_RL no-op stubs and disable CONFIG_KSU_SUSFS_ENABLE_LOG"
+  python3 - "$C/fs/susfs.c" <<'PY'
+import re, sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    s = f.read()
+pat = re.compile(
+    r'(#else\n#define SUSFS_LOGI\(fmt, \.\.\.\)[ \t]*\n#define SUSFS_LOGE\(fmt, \.\.\.\)[ \t]*\n)(#endif)'
+)
+m = pat.search(s)
+if m:
+    repl = (
+        "#else\n"
+        "#define SUSFS_LOGI(fmt, ...)\n"
+        "#define SUSFS_LOGE(fmt, ...)\n"
+        "#define SUSFS_LOGI_RL(fmt, ...)\n"
+        "#define SUSFS_LOGE_RL(fmt, ...)\n"
+        "#endif"
+    )
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(s[:m.start()] + repl + s[m.end():])
+elif "SUSFS_LOGI_RL" not in s.split("#else", 1)[-1].split("#endif", 1)[0]:
+    sys.exit(f"could not locate SUSFS_LOG #else block in {p}")
+PY
+  commit "susfs: add missing SUSFS_LOG{I,E}_RL no-op stubs"
+  setcfg CONFIG_KSU_SUSFS_ENABLE_LOG n
+  commit "arm64: configs: disable CONFIG_KSU_SUSFS_ENABLE_LOG"
+}
+
+# ------------------------------------------------------------------------------------------------ droidspaces
+# Droidspaces (ravindu644/Droidspaces-OSS) container support — 100% KMI-safe subset for GKI 6.1:
+#   1. Relocate task_struct::{sysvsem,sysvshm} into free ANDROID_KABI_RESERVE slots 6-8
+#      (slots 1-3 are already used on android14-6.1).
+#   2. Enable the 5 KMI-safe configs: SYSVIPC, PID_NS (in place), DEVTMPFS (without DEVTMPFS_MOUNT),
+#      USER_NS, and MACVLAN.
+# Intentionally OMITTED (KMI-RISK — break HyperOS 3 vendor module CRCs):
+#   CONFIG_CFS_BANDWIDTH, CONFIG_CGROUP_PIDS, CONFIG_CGROUP_DEVICE,
+#   CONFIG_BRIDGE_NETFILTER, CONFIG_NF_TABLES, CONFIG_IPV6_SUBTREES.
+stage_droidspaces(){
+  say "droidspaces: apply task_struct KABI 6-8 patch + 5 KMI-safe configs"
+  if ! grep -q 'ANDROID_KABI_USE(6, struct sysv_sem sysvsem);' "$C/include/linux/sched.h"; then
+    apply "$REPO/patches/droidspaces-sysvipc-kabi-6-7-8.patch"
+    commit "sched: relocate sysvsem/sysvshm to ANDROID_KABI slots 6-8 for Droidspaces"
+  fi
+  setcfg CONFIG_SYSVIPC y
+  setcfg CONFIG_PID_NS y
+  setcfg CONFIG_DEVTMPFS y
+  setcfg CONFIG_DEVTMPFS_MOUNT n
+  setcfg CONFIG_USER_NS y
+  setcfg CONFIG_MACVLAN y
+  add_feature droidspaces
+  commit "arm64: configs: enable KMI-safe Droidspaces container options"
+}
+
+# ------------------------------------------------------------------------------------------------ sukisu (opt-in)
+stage_sukisu(){
+  say "sukisu: SukiSU Nova $SUKI_TAG (${SUKI_REF:0:8}, $SUKI_VERSION)"
+  grep -q 'SUSFS_VERSION "v2.4.0"' "$C/include/linux/susfs.h" || die "sukisu needs SUSFS v2.4.0 kernel hooks first"
+  local k; k=$(mktemp_dir)
+  git -C "$k" init -q && git -C "$k" fetch -q --depth 1 "$SUKI_REPO" "$SUKI_REF" || die "fetch $SUKI_REPO $SUKI_REF"
+  rm -rf "$C/drivers/kernelsu" && mkdir "$C/drivers/kernelsu"
+  git -C "$k" archive FETCH_HEAD kernel | tar -x -C "$C/drivers/kernelsu" --strip-components=1
+  rm -rf "$k"
+  python3 - "$C/drivers/kernelsu/Makefile" "$SUKI_VERSION" "$SUKI_TAG-${SUKI_REF:0:8}@builtin-new" "$BRAND_NAME" <<'PY'
+import sys
+p, ver, full, brand_name = sys.argv[1:]
+with open(p, "r", encoding="utf-8") as f:
+    s = f.read()
+a = s.index("git_short_sha    =")
+b = s.index("KSU_VERSION_FULL :=")
+b = s.index("\n", b) + 1
+marker = f"# {brand_name}: fixed version (no git/GitHub API calls at build time)"
+s = s[:a] + f"{marker}\nKSU_VERSION     := {ver}\nKSU_VERSION_FULL := {full}\n" + s[b:]
+assert "curl" not in s.split("$(info -- $(REPO_NAME) version")[0].split(marker)[1]
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(s)
+PY
+  grep -q "^KSU_VERSION     := $SUKI_VERSION$" "$C/drivers/kernelsu/Makefile" || die "version not pinned"
+  for o in KDP RKP DEFEX NO_PATCH_TEXT; do sed -i "/CONFIG_KSU_SAMSUNG_$o/d" "$DEFC"; done
+  setcfg CONFIG_KSU_SUSFS_INLINE_HOOK y
+  setcfg CONFIG_KPM n
+  append_localversion_suffix SukiSU
+  replace_feature ksu sukisu
+  commit "$BRAND: sukisu SukiSU Nova $SUKI_TAG (${SUKI_REF:0:8}) instead of KernelSU-Next"
+}
+
+# ------------------------------------------------------------------------------------------------ lean (opt-in)
+stage_lean(){
+  say "lean: init_on_alloc off, kstack offset randomisation off, KFENCE off"
+  setcfg CONFIG_INIT_ON_ALLOC_DEFAULT_ON n
+  setcfg CONFIG_RANDOMIZE_KSTACK_OFFSET_DEFAULT n
+  setcfg CONFIG_KFENCE_SAMPLE_INTERVAL 0
+  add_feature lean
+  append_localversion_suffix lean
+  commit "$BRAND: lean drop init_on_alloc / kstack-offset / KFENCE defaults (opt-in)"
+}
+
+# ------------------------------------------------------------------------------------------------ version (opt-in)
+stage_version(){
+  say "version: -> $SINA_VER (preserving variant suffixes)"
+  python3 - "$C/scripts/setlocalversion" "$C/kernel/sina.c" "$BRAND" "$BRAND_NAME" "$SINA_VER" <<'PY'
+import re, sys
+slv, sina_c, brand, brand_name, ver = sys.argv[1:]
+
+with open(slv, "r", encoding="utf-8") as f:
+    s = f.read()
+pat = re.compile(rf'^echo "\$res-{re.escape(brand)}-v[0-9.]+((?:-[A-Za-z0-9._]+)*)"$', re.M)
+m = pat.search(s)
+if not m:
+    sys.exit(f"setlocalversion: -$brand-v... line not found in {slv}")
+suffix = m.group(1)
+with open(slv, "w", encoding="utf-8", newline="\n") as f:
+    f.write(s[:m.start()] + f'echo "$res-{brand}-{ver}{suffix}"' + s[m.end():])
+
+with open(sina_c, "r", encoding="utf-8") as f:
+    c = f.read()
+c_pat = re.compile(rf'"{re.escape(brand_name)} v[0-9.]+"')
+c_new, n = c_pat.subn(f'"{brand_name} {ver}"', c, count=1)
+if n != 1:
+    sys.exit(f"status node version not found in {sina_c}")
+with open(sina_c, "w", encoding="utf-8", newline="\n") as f:
+    f.write(c_new)
+PY
+  commit "$BRAND: version $SINA_VER"
+}
+
+# Expand "all" in place while preserving any extra stages before or after it
+[ $# -gt 0 ] || die "usage: $0 <stage>... | all   (stages: ${ALL_STAGES[*]})"
+stages=()
+for arg in "$@"; do
+  if [ "$arg" = all ]; then
+    stages+=("${ALL_STAGES[@]}")
+  else
+    stages+=("$arg")
+  fi
+done
+
 for s in "${stages[@]}"; do
-  declare -F "stage_$s" >/dev/null || die "unknown stage $s"
+  declare -F "stage_$s" >/dev/null || die "unknown stage: $s"
   [ -z "$(git -C "$C" status --porcelain)" ] || die "kernel tree not clean before stage $s"
   "stage_$s"
 done
-say "features now: $(sed -n 's/^#define SINA_FEATURES "\(.*\)"$/\1/p' "$C/kernel/sina.c")"
+[ -f "$C/kernel/sina.c" ] && say "features now: $(sed -n 's/^#define SINA_FEATURES "\(.*\)"$/\1/p' "$C/kernel/sina.c")"
