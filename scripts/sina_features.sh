@@ -67,7 +67,7 @@ SUKI_VERSION=${SUKI_VERSION:-30007}; SUKI_TAG=${SUKI_TAG:-v3.0.0}
 DEFC=$C/arch/arm64/configs/gki_defconfig
 
 ALL_STAGES=(
-  brand misc net cifs ntsync bbg bbrv3 perf opt lz4 clang20 ksun fq
+  brand misc net cifs ntsync bbg bbrv3 perf opt lz4 fq clang20 ksun
   sched_mm_power cpuidle_fix booster_fix cpufreq_fix
   lazy_rcu erofs_lz4_neon crypto_ce_neon susfs_nolog droidspaces
 )
@@ -315,11 +315,16 @@ static const struct attribute_group sina_group = {{
 
 static int __init sina_init(void)
 {{
-\tstruct kobject *kobj = kobject_create_and_add("sina", kernel_kobj);
+\tstruct kobject *kobj;
+\tint ret;
 
+\tkobj = kobject_create_and_add("sina", kernel_kobj);
 \tif (!kobj)
 \t\treturn -ENOMEM;
-\treturn sysfs_create_group(kobj, &sina_group);
+\tret = sysfs_create_group(kobj, &sina_group);
+\tif (ret)
+\t\tkobject_put(kobj);
+\treturn ret;
 }}
 late_initcall(sina_init);
 '''
@@ -547,13 +552,19 @@ stage_o2(){
 # ------------------------------------------------------------------------------------------------ fq
 # Pairs with DEFAULT_BBR3=y for per-flow EDT pacing without TCP internal hrtimer fallback.
 # Keeps CONFIG_NET_SCH_FQ_CODEL=y built in for optional runtime selection.
+# CONFIG_DEFAULT_FQ and CONFIG_DEFAULT_FQ_CODEL live in a Kconfig choice block, so swapping
+# the line directly avoids adding a redundant "# CONFIG_DEFAULT_FQ_CODEL is not set".
 stage_fq(){
   say "fq: default qdisc fq (BBRv3 EDT pacing; fq_codel remains built in)"
   setcfg CONFIG_NET_SCH_FQ y
   setcfg CONFIG_NET_SCH_FQ_CODEL y
   setcfg CONFIG_NET_SCH_DEFAULT y
-  setcfg CONFIG_DEFAULT_FQ_CODEL n
-  setcfg CONFIG_DEFAULT_FQ y
+  if grep -q '^CONFIG_DEFAULT_FQ_CODEL=' "$DEFC" && ! grep -q '^CONFIG_DEFAULT_FQ=' "$DEFC"; then
+    sed -i 's/^CONFIG_DEFAULT_FQ_CODEL=.*/CONFIG_DEFAULT_FQ=y/' "$DEFC"
+  else
+    sed -i '/^CONFIG_DEFAULT_FQ_CODEL=/d' "$DEFC"
+    setcfg CONFIG_DEFAULT_FQ y
+  fi
   replace_feature fqcodel fq
   commit "$BRAND: net set default qdisc to fq for BBRv3"
 }
@@ -563,8 +574,12 @@ stage_fqcodel(){
   say "fqcodel: default qdisc fq_codel"
   setcfg CONFIG_NET_SCH_FQ_CODEL y
   setcfg CONFIG_NET_SCH_DEFAULT y
-  setcfg CONFIG_DEFAULT_FQ n
-  setcfg CONFIG_DEFAULT_FQ_CODEL y
+  if grep -q '^CONFIG_DEFAULT_FQ=' "$DEFC" && ! grep -q '^CONFIG_DEFAULT_FQ_CODEL=' "$DEFC"; then
+    sed -i 's/^CONFIG_DEFAULT_FQ=.*/CONFIG_DEFAULT_FQ_CODEL=y/' "$DEFC"
+  else
+    sed -i '/^CONFIG_DEFAULT_FQ=/d' "$DEFC"
+    setcfg CONFIG_DEFAULT_FQ_CODEL y
+  fi
   replace_feature fq fqcodel
   commit "$BRAND: fqcodel default qdisc fq_codel"
 }
@@ -592,11 +607,26 @@ stage_ksun(){
 # ------------------------------------------------------------------------------------------------ sched_mm_power
 # Applies the 26-commit scheduler/mm/power patch series (Sultan Alsawaf tweaks, booster lock,
 # page-cluster=0, low-battery cpufreq workaround, WQ_POWER_EFFICIENT_DEFAULT).
+# Patch 26/26 only appends CONFIG_WQ_POWER_EFFICIENT_DEFAULT=y with stale fq_codel trailing
+# context, so apply patches 1-25 via git am and set CONFIG_WQ_POWER_EFFICIENT_DEFAULT via setcfg.
 stage_sched_mm_power(){
-  say "sched_mm_power: apply patches/v1.5-sched-mm-power.patch (26 commits)"
-  git -C "$C" am "$REPO/patches/v1.5-sched-mm-power.patch" || die "git am v1.5-sched-mm-power.patch failed"
+  say "sched_mm_power: apply patches/v1.5-sched-mm-power.patch (1-25 via git am + WQ_POWER_EFFICIENT_DEFAULT)"
+  local d; d=$(mktemp_dir)
+  git mailsplit -o"$d" "$REPO/patches/v1.5-sched-mm-power.patch" >/dev/null \
+    || die "git mailsplit failed for v1.5-sched-mm-power.patch"
+  local patches=() f
+  for f in "$d"/*; do
+    if grep -q 'CONFIG_WQ_POWER_EFFICIENT_DEFAULT' "$f" && grep -q '^diff --git a/arch/arm64/configs/gki_defconfig' "$f"; then
+      continue
+    fi
+    patches+=("$f")
+  done
+  [ ${#patches[@]} -eq 25 ] || die "expected 25 source patches in v1.5-sched-mm-power.patch, found ${#patches[@]}"
+  git -C "$C" am "${patches[@]}" || die "git am failed for v1.5-sched-mm-power.patch (1-25)"
+  rm -rf "$d"
+  setcfg CONFIG_WQ_POWER_EFFICIENT_DEFAULT y
   add_feature wq_power_efficient
-  commit "$BRAND: record wq_power_efficient in SINA_FEATURES"
+  commit "$BRAND: power-efficient workqueues by default (CONFIG_WQ_POWER_EFFICIENT_DEFAULT)"
 }
 
 # ------------------------------------------------------------------------------------------------ cpuidle_fix
@@ -621,11 +651,11 @@ PY
 }
 
 # ------------------------------------------------------------------------------------------------ booster_fix
-# Cover HyperOS 3 boot/perf writers (init.kernel.pos, system_perf_ini) and return 0 instead of
-# -EPERM from swappiness_sysctl_handler() so init .rc scripts do not log permission errors.
-# Keeps vm_swappiness = 100 (intended for 12 GB ZRAM + LZ4).
+# Cover HyperOS 3 boot/perf writers (init.kernel.pos, system_perf_ini) and parse booster writes
+# into a stack-local ctl_table copy via proc_dointvec_minmax() so *ppos advances and [0, 200]
+# validation still runs while returning 0 instead of -EPERM. Keeps vm_swappiness = 100.
 stage_booster_fix(){
-  say "booster_fix: HyperOS 3 task_is_booster() comms + return 0 instead of -EPERM"
+  say "booster_fix: HyperOS 3 task_is_booster() comms + stack-local sysctl handler (avoid -EPERM)"
   python3 - "$C/include/linux/sched/task.h" "$C/mm/vmscan.c" <<'PY'
 import re, sys
 task_h, vmscan_c = sys.argv[1:]
@@ -653,33 +683,91 @@ if '"init.kernel.pos"' not in s:
 
 with open(vmscan_c, "r", encoding="utf-8") as f:
     v = f.read()
-old = "\tif (write && task_is_booster(current))\n\t\treturn -EPERM;\n"
-new = "\tif (write && task_is_booster(current))\n\t\treturn 0;\n"
-if new not in v:
-    if old not in v:
-        sys.exit(f"swappiness_sysctl_handler() -EPERM block not found in {vmscan_c}")
+new_fn = (
+    "int swappiness_sysctl_handler(struct ctl_table *table, int write,\n"
+    "\t\t\t      void *buffer, size_t *length, loff_t *ppos)\n"
+    "{\n"
+    "\tif (write && task_is_booster(current)) {\n"
+    "\t\tstruct ctl_table t = *table;\n"
+    "\t\tint val = vm_swappiness;\n"
+    "\n"
+    "\t\tt.data = &val;\n"
+    "\t\treturn proc_dointvec_minmax(&t, write, buffer, length, ppos);\n"
+    "\t}\n"
+    "\n"
+    "\treturn proc_dointvec_minmax(table, write, buffer, length, ppos);\n"
+    "}\n"
+)
+if new_fn not in v:
+    pat_fn = re.compile(
+        r'int swappiness_sysctl_handler\(struct ctl_table \*table, int write,\n'
+        r'[ \t]*void \*buffer, size_t \*length, loff_t \*ppos\)\n'
+        r'\{\n'
+        r'\tif \(write && task_is_booster\(current\)\)\n'
+        r'\t\treturn (?:-EPERM|0);\n'
+        r'\n'
+        r'\treturn proc_dointvec_minmax\(table, write, buffer, length, ppos\);\n'
+        r'\}\n'
+    )
+    v, n = pat_fn.subn(new_fn, v, count=1)
+    if n != 1:
+        sys.exit(f"swappiness_sysctl_handler() block not found in {vmscan_c}")
     with open(vmscan_c, "w", encoding="utf-8", newline="\n") as f:
-        f.write(v.replace(old, new, 1))
+        f.write(v)
 PY
-  commit "sched/mm: refine task_is_booster() for HyperOS 3 and return 0 instead of -EPERM"
+  commit "sched/mm: refine task_is_booster() for HyperOS 3 and avoid -EPERM"
 }
 
 # ------------------------------------------------------------------------------------------------ cpufreq_fix
 stage_cpufreq_fix(){
-  say "cpufreq_fix: use get_governor(\"walt\") to avoid spurious request_module"
+  say "cpufreq_fix: use get_governor(\"walt\") directly and reuse reference"
   python3 - "$C/drivers/cpufreq/cpufreq.c" <<'PY'
 import sys
 p = sys.argv[1]
 with open(p, "r", encoding="utf-8") as f:
     s = f.read()
-old = '\t\twalt_available = cpufreq_parse_governor("walt");\n'
-new = '\t\twalt_available = get_governor("walt");\n'
-if new in s:
+
+target_check = """\tif (!cpufreq_driver->setpolicy &&
+\t    sysfs_streq(str_governor, "powersave") &&
+\t    ktime_get_boottime_seconds() < 60) {
+\t\tnew_gov = get_governor("walt");
+\t\tif (!new_gov)
+\t\t\tstrscpy(str_governor, "schedutil", sizeof(str_governor));
+\t}"""
+if target_check in s:
     sys.exit(0)
-if old not in s:
-    sys.exit(f"expected walt_available line not found in {p}")
+
+old_decl = "\tstruct cpufreq_governor *walt_available;\n"
+new_decl = "\tstruct cpufreq_governor *new_gov = NULL;\n"
+old_body_a = """\tif (sysfs_streq(str_governor, "powersave") && ktime_get_boottime_seconds() < 60) {
+\t\twalt_available = cpufreq_parse_governor("walt");
+\t\tif (walt_available) {
+\t\t\tmodule_put(walt_available->owner);
+\t\t\tstrscpy(str_governor, "walt", sizeof(str_governor));
+\t\t} else {
+\t\t\tstrscpy(str_governor, "schedutil", sizeof(str_governor));
+\t\t}
+\t}"""
+old_body_b = old_body_a.replace('cpufreq_parse_governor("walt")', 'get_governor("walt")')
+old_else = """\t} else {
+\t\tstruct cpufreq_governor *new_gov;
+
+\t\tnew_gov = cpufreq_parse_governor(str_governor);"""
+new_else = """\t} else {
+\t\tif (!new_gov)
+\t\t\tnew_gov = cpufreq_parse_governor(str_governor);"""
+
+if old_decl not in s or old_else not in s:
+    sys.exit(f"expected store_scaling_governor() context not found in {p}")
+if old_body_a in s:
+    s = s.replace(old_body_a, target_check, 1)
+elif old_body_b in s:
+    s = s.replace(old_body_b, target_check, 1)
+else:
+    sys.exit(f"expected low-battery powersave block not found in {p}")
+s = s.replace(old_decl, new_decl, 1).replace(old_else, new_else, 1)
 with open(p, "w", encoding="utf-8", newline="\n") as f:
-    f.write(s.replace(old, new, 1))
+    f.write(s)
 PY
   commit "cpufreq: use get_governor(\"walt\") to avoid spurious request_module"
 }
@@ -716,21 +804,39 @@ old = """\tif (rq->partial_decoding || !support_0padding)
 \t\t\t\t\t  rq->inputsize, rq->outputsize);
 """
 new = """#if defined(CONFIG_ARM64) && defined(CONFIG_KERNEL_MODE_NEON)
+\t/*
+\t * Use the ARM64 NEON fast path only when src and dst are disjoint
+\t * (maptype != 3). In-place pclusters (maptype == 3) only guarantee
+\t * LZ4_DECOMPRESS_INPLACE_MARGIN (48 B for 4 KB), while
+\t * _lz4_decompress_asm's paired stp q0, q1 can overshoot dst by up
+\t * to 62 bytes and clobber unread compressed input.
+\t */
 \tif (maptype != 3) {
 \t\tif (rq->partial_decoding || !support_0padding)
-\t\t\tret = LZ4_arm64_decompress_safe_partial(src + inputmargin, out,
+\t\t\tret = LZ4_arm64_decompress_safe_partial(
+\t\t\t\t\tsrc + inputmargin, out,
 \t\t\t\t\trq->inputsize, rq->outputsize, false);
 \t\telse
 \t\t\tret = LZ4_arm64_decompress_safe(src + inputmargin, out,
 \t\t\t\t\trq->inputsize, rq->outputsize, false);
-\t} else
-#endif
+\t} else {
+\t\tif (rq->partial_decoding || !support_0padding)
+\t\t\tret = LZ4_decompress_safe_partial(src + inputmargin,
+\t\t\t\t\tout, rq->inputsize, rq->outputsize,
+\t\t\t\t\trq->outputsize);
+\t\telse
+\t\t\tret = LZ4_decompress_safe(src + inputmargin, out,
+\t\t\t\t\t\t  rq->inputsize,
+\t\t\t\t\t\t  rq->outputsize);
+\t}
+#else
 \tif (rq->partial_decoding || !support_0padding)
 \t\tret = LZ4_decompress_safe_partial(src + inputmargin, out,
 \t\t\t\trq->inputsize, rq->outputsize, rq->outputsize);
 \telse
 \t\tret = LZ4_decompress_safe(src + inputmargin, out,
 \t\t\t\t\t  rq->inputsize, rq->outputsize);
+#endif
 """
 if old not in s:
     sys.exit(f"expected LZ4_decompress_safe block not found in {p}")
@@ -754,31 +860,38 @@ stage_crypto_ce_neon(){
 
 # ------------------------------------------------------------------------------------------------ susfs_nolog
 # fs/susfs.c omits SUSFS_LOGI_RL / SUSFS_LOGE_RL in the #else branch of CONFIG_KSU_SUSFS_ENABLE_LOG.
-# Add the missing no-op stubs first, then disable CONFIG_KSU_SUSFS_ENABLE_LOG in gki_defconfig.
+# Use do { (void)no_printk(...); } while (0) for all 4 disabled macros so CONFIG_WERROR=y does not
+# fail on -Wempty-body (unbraced if-statements) or -Wunused-variable while compiling out all logs.
 stage_susfs_nolog(){
-  say "susfs_nolog: add SUSFS_LOG{I,E}_RL no-op stubs and disable CONFIG_KSU_SUSFS_ENABLE_LOG"
+  say "susfs_nolog: add no_printk SUSFS_LOG{I,E}{,_RL} stubs and disable CONFIG_KSU_SUSFS_ENABLE_LOG"
   python3 - "$C/fs/susfs.c" <<'PY'
 import re, sys
 p = sys.argv[1]
 with open(p, "r", encoding="utf-8") as f:
     s = f.read()
-pat = re.compile(
-    r'(#else\n#define SUSFS_LOGI\(fmt, \.\.\.\)[ \t]*\n#define SUSFS_LOGE\(fmt, \.\.\.\)[ \t]*\n)(#endif)'
+target = (
+    "#else\n"
+    "#define SUSFS_LOGI(fmt, ...) do { (void)no_printk(fmt, ##__VA_ARGS__); } while (0)\n"
+    "#define SUSFS_LOGE(fmt, ...) do { (void)no_printk(fmt, ##__VA_ARGS__); } while (0)\n"
+    "#define SUSFS_LOGI_RL(fmt, ...) do { (void)no_printk(fmt, ##__VA_ARGS__); } while (0)\n"
+    "#define SUSFS_LOGE_RL(fmt, ...) do { (void)no_printk(fmt, ##__VA_ARGS__); } while (0)\n"
+    "#endif"
 )
-m = pat.search(s)
-if m:
-    repl = (
-        "#else\n"
-        "#define SUSFS_LOGI(fmt, ...)\n"
-        "#define SUSFS_LOGE(fmt, ...)\n"
-        "#define SUSFS_LOGI_RL(fmt, ...)\n"
-        "#define SUSFS_LOGE_RL(fmt, ...)\n"
-        "#endif"
-    )
-    with open(p, "w", encoding="utf-8", newline="\n") as f:
-        f.write(s[:m.start()] + repl + s[m.end():])
-elif "SUSFS_LOGI_RL" not in s.split("#else", 1)[-1].split("#endif", 1)[0]:
+if target in s:
+    sys.exit(0)
+pat = re.compile(
+    r'#else\n'
+    r'#define SUSFS_LOGI\(fmt, \.\.\.\)[ \t]*\n'
+    r'#define SUSFS_LOGE\(fmt, \.\.\.\)[ \t]*\n'
+    r'(?:#define SUSFS_LOGI_RL\(fmt, \.\.\.\)[ \t]*\n)?'
+    r'(?:#define SUSFS_LOGE_RL\(fmt, \.\.\.\)[ \t]*\n)?'
+    r'#endif'
+)
+s, n = pat.subn(target, s, count=1)
+if n != 1:
     sys.exit(f"could not locate SUSFS_LOG #else block in {p}")
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(s)
 PY
   commit "susfs: add missing SUSFS_LOG{I,E}_RL no-op stubs"
   setcfg CONFIG_KSU_SUSFS_ENABLE_LOG n
