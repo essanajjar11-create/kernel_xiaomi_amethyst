@@ -157,4 +157,4 @@ $(obj)/kheaders_data.tar.xz: FORCE
 
 clean-files := kheaders_data.tar.xz kheaders.md5
 
-obj-y += bluedmc.o
+obj-y += sina.o

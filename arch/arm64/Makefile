@@ -233,6 +233,6 @@ define archhelp
   echo  '                  install to $$(INSTALL_PATH) and run lilo'
 endef
 
-# BluedMC: SM7635 (Cortex-A720 + A520). clang 17 has no cortex-a720 model -> tune for cortex-a710.
+# Sina Kernel: SM7635 (Cortex-A720 + A520). Fallback to cortex-a710 if compiler lacks cortex-a720.
 # Scheduling only; ISA unchanged.
 KBUILD_CFLAGS += $(call cc-option,-mtune=cortex-a720,-mtune=cortex-a710)
