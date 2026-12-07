@@ -103,7 +103,9 @@ stage_pack(){
   rm -rf "$Z"; mkdir -p "$Z"; cp -r "$A"/. "$Z"/
   rm -rf "$Z/.git" "$Z/.github" "$Z/README.md" "$Z/ramdisk" "$Z/patch" "$Z/modules" "$Z/banner"
   file -b "$Z/tools/busybox" | grep -q 'aarch64' || die "AnyKernel3 busybox is not arm64"
-  sed "s/@VER@/$ver/; s/@REL@/$rel/" "$REPO/anykernel/anykernel.sh" > "$Z/anykernel.sh"
+  local variant=KernelSU-Next
+  case "$rel" in *-SukiSU*|*-sukisu*) variant=SukiSU;; esac
+  sed "s|@VER@|$ver|g; s|@REL@|$rel|g; s|@VARIANT@|$variant|g" "$REPO/anykernel/anykernel.sh" > "$Z/anykernel.sh"
   cp "$OUT/Image" "$Z/Image"
   local zip="${ZIP_PREFIX}-$ver-amethyst-$(date -u +%Y%m%d).zip"
   ( cd "$Z" && zip -qr9 "$DIST/$zip" . -x '.git*' )
