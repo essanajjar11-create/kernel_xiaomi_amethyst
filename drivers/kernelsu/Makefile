@@ -25,7 +25,7 @@ CURL_BIN := /usr/bin/env PATH="$$PATH":/usr/bin:/usr/local/bin curl
 KSU_SRC := $(if $(filter $(srctree),$(src)),$(src),$(srctree)/$(src))
 KSU_SRC := $(if $(wildcard $(KSU_SRC)/../.git),$(KSU_SRC),$(MDIR))
 
-# BluedMC: fixed version (no git/GitHub API calls at build time)
+# Sina Kernel: fixed version (no git/GitHub API calls at build time)
 KSU_VERSION     := 30007
 KSU_VERSION_FULL := v3.0.0-5a3ec414@builtin-new
 $(info -- $(REPO_NAME) version: $(KSU_VERSION) [$(KSU_VERSION_FULL)])
