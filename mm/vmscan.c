@@ -199,10 +199,15 @@ struct scan_control {
 int vm_swappiness = 100;
 
 int swappiness_sysctl_handler(struct ctl_table *table, int write,
-				      void *buffer, size_t *length, loff_t *ppos)
+			      void *buffer, size_t *length, loff_t *ppos)
 {
-	if (write && task_is_booster(current))
-		return -EPERM;
+	if (write && task_is_booster(current)) {
+		struct ctl_table t = *table;
+		int val = vm_swappiness;
+
+		t.data = &val;
+		return proc_dointvec_minmax(&t, write, buffer, length, ppos);
+	}
 
 	return proc_dointvec_minmax(table, write, buffer, length, ppos);
 }
