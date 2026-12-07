@@ -47,7 +47,7 @@ Every item below is **100% KMI-safe** (zero exported struct layout or CRC breaka
    - `fq` gives TCP **BBRv3** native per-flow Earliest Departure Time (EDT) pacing instead of falling back to TCP internal hrtimer pacing.
 
 5. **SUSFS logging compiled out (`CONFIG_KSU_SUSFS_ENABLE_LOG=n`)**
-   - Added the missing `SUSFS_LOGI_RL` and `SUSFS_LOGE_RL` no-op macros to `fs/susfs.c` (required so `# CONFIG_KSU_SUSFS_ENABLE_LOG is not set` compiles cleanly) and disabled build-time SUSFS logging, cutting 125 hot-path VFS/proc log sites and `dmesg` noise without affecting any hiding features.
+   - Added the missing `SUSFS_LOGI_RL` and `SUSFS_LOGE_RL` no-op macros to `fs/susfs.c` (`do { (void)no_printk(...); } while (0)`, required so `# CONFIG_KSU_SUSFS_ENABLE_LOG is not set` compiles cleanly under `CONFIG_WERROR=y`) and disabled build-time SUSFS logging, cutting 122 active hot-path VFS/proc log sites (69 `LOGI`, 51 `LOGE`, 2 `LOGI_RL`) and `dmesg` noise without affecting any hiding features.
 
 6. **AOSP Clang 20 (`r547379`), `-mtune=cortex-a720`, `-O2`, full LTO**
    - AOSP Clang 17 (`r487747c`, pinned by the base manifest) lacked a Cortex-A720 scheduling model. Clang 20 provides full A720 scheduling while preserving genksyms CRCs and KCFI type hashes.
@@ -64,7 +64,7 @@ Every item below is **100% KMI-safe** (zero exported struct layout or CRC breaka
    - `task_is_booster()` now matches HyperOS 3 comm names (`init.kernel.pos`, `system_perf_ini` alongside `init`, `NodeLooperThrea`, `init.qcom.post_`), and `swappiness_sysctl_handler()` returns `0` instead of `-EPERM` so init `.rc` scripts do not spam permission errors.
 
 9. **Curated WildKernels perf patch set (harmful patches reverted/skipped)**
-   - Dropped from `DEFAULT_PERF_SKIP` and reverted on kernel branches:
+   - Added to `DEFAULT_PERF_SKIP` and reverted on kernel branches:
      - `int_sqrt`: correctness bug returning wrong answers for `x >= 2^62` (`do { place >>= 2; } while (place > x)`), slow loop replacing hardware `CLZ` `__fls(x)`, and `inline` on `EXPORT_SYMBOL(int_sqrt)`.
      - `mem_opt_prefetch`: unconditional `prfm pldl1strm, [src, #64]` before size checks on tiny copies.
      - `silence_system_logspam`: silently drops `/dev/kmsg` writes containing `healthd`, `logd`, or `dashd`.
