@@ -186,6 +186,29 @@ stage_build(){
   strings "$OUT/Image" | grep '^Linux version [0-9]' | head -1 || true
 }
 
+resolve_config_file(){
+  local dst=$1
+  local kleaf_cfg="$TOP/bazel-bin/common/kernel_aarch64_config/out_dir/.config"
+  if [ -s "$kleaf_cfg" ]; then
+    cp "$kleaf_cfg" "$dst"
+    printf '%s\n' "$kleaf_cfg"
+    return 0
+  fi
+  if [ -s "$OUT/.config" ]; then
+    cp "$OUT/.config" "$dst"
+    printf '%s\n' "$OUT/.config"
+    return 0
+  fi
+  if [ -f "$OUT/Image" ] && [ -f "$TOP/common/scripts/extract-ikconfig" ]; then
+    if sh "$TOP/common/scripts/extract-ikconfig" "$OUT/Image" > "$dst" 2>/dev/null && [ -s "$dst" ]; then
+      printf '%s\n' "extract-ikconfig:$OUT/Image"
+      return 0
+    fi
+    rm -f "$dst"
+  fi
+  return 1
+}
+
 stage_gate(){
   say "KMI gate vs stock modules ($GATE)"
   [ -f "$OUT/kernel_aarch64_Module.symvers" ] || die "missing $OUT/kernel_aarch64_Module.symvers (run build first)"
@@ -210,6 +233,21 @@ stage_gate(){
   python3 "$REPO/tools/stg_abi_gate.py" "$stg" "$OUT/kernel_aarch64_Module.symvers" "$OUT/gate/stg_mismatch.txt" "${stg_args[@]}" \
     || die "Full-GKI .stg ABI gate FAILED - see $OUT/gate/stg_mismatch.txt"
   say "Full-GKI .stg ABI gate passed"
+
+  local cfg_tmp="$OUT/gate/resolved.config" cfg_src=""
+  cfg_src=$(resolve_config_file "$cfg_tmp") \
+    || die "missing resolved .config (checked bazel-bin, \$OUT/.config, and extract-ikconfig)"
+  local cfg_variant=auto rel_hint=""
+  if [ -f "$OUT/Image" ]; then
+    rel_hint=$(strings "$OUT/Image" | sed -n '/^Linux version [0-9]/{s/^Linux version \([^ ]*\) .*/\1/p;q}' || true)
+  fi
+  case "${KERNEL_REF,,}:${rel_hint,,}" in
+    *sukisu*) cfg_variant=sukisu ;;
+  esac
+  say "Resolved .config verification gate ($cfg_src, variant=$cfg_variant)"
+  python3 "$REPO/tools/verify_config.py" "$cfg_tmp" --variant "$cfg_variant" \
+    || die "Resolved .config verification gate FAILED"
+  say "Resolved .config verification gate passed"
 }
 
 stage_pack(){
@@ -264,7 +302,7 @@ PY
   cp "$OUT/Image" "$Z/Image"
   local zip="${ZIP_PREFIX}-$ver-amethyst-$(date -u +%Y%m%d).zip"
   ( cd "$Z" && zip -qr9 "$DIST/$zip" . -x '.git*' )
-  cp "$OUT/.config" "$DIST/config.txt" 2>/dev/null || "$TOP/common/scripts/extract-ikconfig" "$OUT/Image" > "$DIST/config.txt" 2>/dev/null || true
+  resolve_config_file "$DIST/config.txt" >/dev/null || true
   echo "$rel" > "$DIST/uname.txt"
   (
     cd "$DIST"
