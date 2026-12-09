@@ -31,7 +31,7 @@
 #   susfs_nolog     SUSFS_LOG{I,E}_RL stubs, latent -Werror cleanups, and disable CONFIG_KSU_SUSFS_ENABLE_LOG
 #   droidspaces     GKI 6.1 task_struct KABI 6-8 patch + CAP_SYS_ADMIN userns guard + 5 KMI-safe configs
 #   nomount         NoMount v2.3.1 (maxsteeel/nomount) VFS redirection subsystem (CONFIG_NOMOUNT=y)
-#   sultan_v11      patches/v1.1-sultan-perf.patch (12 Sultan Alsawaf mm/sched/bpf/arm64/f2fs/binder/mbcache commits)
+#   sultan_v11      patches/v1.1-sultan-perf.patch (11 Sultan Alsawaf mm/sched/bpf/arm64/binder/mbcache commits)
 #
 # Opt-in stages (not in "all"):
 #   base            apply base-6.1.176-techamethyst-susfs.patch + revert-drm-valid-clones-check.patch
@@ -1124,12 +1124,13 @@ PY
 }
 
 # ------------------------------------------------------------------------------------------------ sultan_v11
-# Applies patches/v1.1-sultan-perf.patch (12 KMI-safe Sultan Alsawaf commits: watermark boost=0,
+# Applies patches/v1.1-sultan-perf.patch (11 KMI-safe Sultan Alsawaf commits: watermark boost=0,
 # proactive compaction=0, ascending idle balance, NO_TTWU_QUEUE, BPF stack buffers, LSE atomics,
-# f2fs_match_ci_name stack buffer, arm64 crc32 no fallback, global kswapd_waiters, RT push check,
-# binder debug stubs, and mbcache fast entry creation with BIT(MBE_REUSABLE_B) fix).
+# arm64 crc32 no fallback, global kswapd_waiters, RT push check, binder debug stubs, and mbcache
+# fast entry creation with BIT(MBE_REUSABLE_B) fix; excludes f2fs_match_ci_name stack buffer which
+# panics under CONFIG_VMAP_STACK=y via sg_init_one()).
 stage_sultan_v11(){
-  say "sultan_v11: apply patches/v1.1-sultan-perf.patch (12 Sultan commits via git am)"
+  say "sultan_v11: apply patches/v1.1-sultan-perf.patch (11 Sultan commits via git am)"
   if grep -q 'atomic_long_t kswapd_waiters' "$C/mm/page_alloc.c"; then
     say "sultan_v11: already applied"
     return 0

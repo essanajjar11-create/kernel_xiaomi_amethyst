@@ -48,7 +48,7 @@ Sina Kernel v1.1 feature set (reproducible stage-by-stage via `scripts/sina_feat
 | `crypto_ce_neon` | ARM64 CE/NEON crypto enabled: `CONFIG_CRYPTO_CHACHA20_NEON=y`, `CONFIG_CRYPTO_POLY1305_NEON=y`, `CONFIG_CRYPTO_AES_ARM64_CE_CCM=y` (WireGuard & WPA2/3) |
 | `droidspaces` | KMI-safe **[Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)** Linux container support (details below) |
 | `nomount` | Built-in **[NoMount](https://github.com/maxsteeel/nomount)** v2.3.1 (`6849f00a34`, `CONFIG_NOMOUNT=y`) VFS path redirection framework |
-| `sultan_v11` | 12-commit Sultan Alsawaf series (`patches/v1.1-sultan-perf.patch`): watermark boost & proactive compaction off, ascending idle balance, `NO_TTWU_QUEUE`, BPF/F2FS stack buffers, LSE atomics & CRC32 fast paths, global `kswapd_waiters`, RT push skip, binder debug stubs, and fixed `mbcache` fast entry creation |
+| `sultan_v11` | 11-commit Sultan Alsawaf series (`patches/v1.1-sultan-perf.patch`): watermark boost & proactive compaction off, ascending idle balance, `NO_TTWU_QUEUE`, BPF stack buffers, LSE atomics & CRC32 fast paths, global `kswapd_waiters`, RT push skip, binder debug stubs, and fixed `mbcache` fast entry creation |
 | `sched_mm_power` | Curated 26-commit scheduler/mm/power series (`patches/v1.5-sched-mm-power.patch`): stack-buffer alloc reductions, `WQ_POWER_EFFICIENT_DEFAULT`, swap `page-cluster=0`, `vm_swappiness=100` (for 12 GB ZRAM+LZ4), low-battery cpufreq fix, booster lock |
 | `cpuidle_fix` | Fixes `__CPU_PM_CPU_IDLE_ENTER()` overwriting `need_resched()` `-1` return via `cpu_pm_enter()` |
 | `booster_fix` | Expands `task_is_booster()` to cover HyperOS 3 `init.kernel.pos` and `system_perf_ini`, returning `0` instead of `-EPERM` so init `.rc` logs stay clean |
@@ -87,10 +87,10 @@ Sina Kernel v1.1 includes the KMI-safe Droidspaces patch and config set verified
 
 ### Sina Kernel v1.1
 - Bumped kernel version to **Sina Kernel v1.1** (`-Sina-v1.1` / `-Sina-v1.1-SukiSU`, `/sys/kernel/sina/version`)
-- Added 12 KMI-safe Sultan Alsawaf (`tensynos`) commits (`patches/v1.1-sultan-perf.patch`, `sultan_v11` stage):
+- Added 11 KMI-safe Sultan Alsawaf (`tensynos`) commits (`patches/v1.1-sultan-perf.patch`, `sultan_v11` stage):
   - **MM**: disabled default watermark boosting (`watermark_boost_factor = 0`) and proactive compaction (`sysctl_compaction_proactiveness = 0`); stopped `kswapd` early when no allocators are waiting using global `atomic_long_t kswapd_waiters` (preserving `struct pglist_data` ABI)
   - **Sched**: iterated idle CPUs in ascending order during `_nohz_idle_balance()`, disabled `TTWU_QUEUE` (`NO_TTWU_QUEUE`, keeping exported symbols intact), and skipped RT push IPIs when `!has_pushable_tasks()`
-  - **Hot paths & ARM64**: stack-buffer fast paths for small BPF map keys/values (`kernel/bpf/syscall.c`) and encrypted `f2fs_match_ci_name()` (`fs/f2fs/dir.c`); unconditionally used LSE atomics (preserving `BUILD_FIPS140_KO` signature) and hardware CRC32 without alternative fallbacks; stubbed out `binder_debug()`/`binder_user_error()` when `DEBUG` is off
+  - **Hot paths & ARM64**: stack-buffer fast paths for small BPF map keys/values (`kernel/bpf/syscall.c`); unconditionally used LSE atomics (preserving `BUILD_FIPS140_KO` signature) and hardware CRC32 without alternative fallbacks; stubbed out `binder_debug()`/`binder_user_error()` when `DEBUG` is off
   - **mbcache bugfix**: applied `mbcache: Speed up cache entry creation` (`8fc32a19e2`) with a fix for Sultan's bitmask bug (`BIT(MBE_REUSABLE_B)` instead of raw enum index `MBE_REUSABLE_B`)
 
 ### Sina Kernel v1.0

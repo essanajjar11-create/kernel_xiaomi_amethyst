@@ -79,10 +79,10 @@ Every item below is **100% KMI-safe** (zero exported struct layout or CRC breaka
     - Vendored `maxsteeel/nomount` v2.3.1 (`6849f00a34`, including virtual backing paths fix #129) directly under `fs/nomount/` (without symlinks outside the tree, keeping Kleaf builds hermetic).
     - Exports `0` symbols, modifies `0` exported kernel structs, and uses existing `CONFIG_KEYS=y` + `CONFIG_OVERLAY_FS=y` → **100% KMI-safe**.
 
-11. **12-commit Sultan v1.1 performance series (`patches/v1.1-sultan-perf.patch`)**
+11. **11-commit Sultan v1.1 performance series (`patches/v1.1-sultan-perf.patch`)**
     - **MM**: disables `watermark_boost_factor` (`0`) and `sysctl_compaction_proactiveness` (`0`), and stops `kswapd` early when no allocators are waiting via a global `atomic_long_t kswapd_waiters` (adapted from `tensynos` `e0adb7f63d` + `41d2838014` so ABI-frozen `struct pglist_data` is untouched).
     - **Sched**: iterates idle CPUs in ascending order during `_nohz_idle_balance()`, disables `TTWU_QUEUE` (`NO_TTWU_QUEUE` while keeping `sysctl_sched_features` exports intact), and skips RT overload push attempts when `!has_pushable_tasks()`.
-    - **ARM64 / Hot-path**: removes runtime LL/SC fallback in `arch/arm64/include/asm/{lse,cmpxchg,percpu,processor}.h` and `nvhe/spinlock.h` (keeping 2-arg `ARM64_LSE_ATOMIC_INSN(llsc, lse)` for `BUILD_FIPS140_KO`), drops `ARM64_HAS_CRC32` fallback branches in `arch/arm64/lib/crc32.S`, uses stack buffers for small BPF map lookups/updates (`kernel/bpf/syscall.c`) and encrypted `f2fs_match_ci_name()` (`fs/f2fs/dir.c`), compiles out `binder_debug()`/`binder_user_error()` prints when `DEBUG` is unset, and speeds up `fs/mbcache.c` entry creation while fixing Sultan's upstream `MBE_REUSABLE_B` enum-vs-`BIT(MBE_REUSABLE_B)` bitmask bug.
+    - **ARM64 / Hot-path**: removes runtime LL/SC fallback in `arch/arm64/include/asm/{lse,cmpxchg,percpu,processor}.h` and `nvhe/spinlock.h` (keeping 2-arg `ARM64_LSE_ATOMIC_INSN(llsc, lse)` for `BUILD_FIPS140_KO`), drops `ARM64_HAS_CRC32` fallback branches in `arch/arm64/lib/crc32.S`, uses stack buffers for small BPF map lookups/updates (`kernel/bpf/syscall.c`), compiles out `binder_debug()`/`binder_user_error()` prints when `DEBUG` is unset, and speeds up `fs/mbcache.c` entry creation while fixing Sultan's upstream `MBE_REUSABLE_B` enum-vs-`BIT(MBE_REUSABLE_B)` bitmask bug.
 
 ## 3. ZRAM compressor (`tools/zram_lz4.sh`)
 
@@ -128,6 +128,7 @@ Because `zram.ko` is a prebuilt `system_dlkm` module, the kernel image cannot ch
 | **f2fs-stable backport** | Rejected. 6.1 branch stopped at 6.9-rc1 and ACK already carries newer Android f2fs fixes; userdata risk outweighs benefit. |
 | **mTHP / CONTPTE backports** | Rejected. Alters KMI structs (`mm_struct`, `vm_area_struct`, `zone`). Per-VMA locks are already present. |
 | **Polly / MLGO** | Low priority / skipped (`-mgeneral-regs-only` limits Polly; MLGO models target x86 datacenter workloads). |
+| **`f2fs_match_ci_name()` stack buffer (`d7102f2756`)** | **Rejected / reverted.** `fscrypt_fname_disk_to_usr()` passes the destination buffer to `sg_init_one()` (`virt_to_page()`), which panics on vmapped kernel stacks (`CONFIG_VMAP_STACK=y` on GKI arm64) on the first encrypted casefolded lookup after FBE unlock. |
 
 ## 7. Userspace tuning notes (reference)
 

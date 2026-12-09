@@ -1,7 +1,7 @@
 From 16c340a7bbe1a0733bd9c27fe9bcf9c2d63b95f2 Mon Sep 17 00:00:00 2001
 From: Nurdyansa <nurdyansa@gmail.com>
 Date: Thu, 10 Dec 2026 00:39:54 +0300
-Subject: [PATCH 01/12] mm: Disable watermark boosting by default
+Subject: [PATCH 01/11] mm: Disable watermark boosting by default
 
 Cherry-picked from Sultan Alsawaf (tensynos 6458cdba62).
 ---
@@ -28,7 +28,7 @@ index 157c59837..8dc5d5679 100644
 From c9ccc79be6b6edae3a303d7402812e864d2b9609 Mon Sep 17 00:00:00 2001
 From: Nurdyansa <nurdyansa@gmail.com>
 Date: Thu, 10 Dec 2026 00:39:54 +0300
-Subject: [PATCH 02/12] mm: Disable proactive compaction by default
+Subject: [PATCH 2/2] mm: Disable proactive compaction by default
 
 Cherry-picked from Sultan Alsawaf (tensynos c7390f5ac9).
 ---
@@ -55,7 +55,7 @@ index 49f1d2a18..6df687a3f 100644
 From a2e17324ff315b2d68898d680886a331c506110c Mon Sep 17 00:00:00 2001
 From: Nurdyansa <nurdyansa@gmail.com>
 Date: Thu, 10 Dec 2026 00:39:54 +0300
-Subject: [PATCH 03/12] sched/fair: Iterate in ascending CPU order when doing
+Subject: [PATCH 3/3] sched/fair: Iterate in ascending CPU order when doing
  idle load balance
 
 Cherry-picked from Sultan Alsawaf (tensynos bf7443e55e).
@@ -87,7 +87,7 @@ index 64cf03ec6..1fc888334 100644
 From ea6ebd3cd2f8101f1275f3d5497d748442a1e59b Mon Sep 17 00:00:00 2001
 From: Nurdyansa <nurdyansa@gmail.com>
 Date: Thu, 10 Dec 2026 00:39:54 +0300
-Subject: [PATCH 04/12] sched: Disable TTWU_QUEUE
+Subject: [PATCH 4/4] sched: Disable TTWU_QUEUE
 
 Cherry-picked from Sultan Alsawaf (tensynos 239824367e).
 Keeps sysctl_sched_features/sched_feat_names/sched_feat_keys exports intact.
@@ -115,7 +115,7 @@ index 39c7777eb..bfb53e1cf 100644
 From 83d176072d65873ac5734238a6cb7cea5a0ef53d Mon Sep 17 00:00:00 2001
 From: Nurdyansa <nurdyansa@gmail.com>
 Date: Thu, 10 Dec 2026 00:40:43 +0300
-Subject: [PATCH 05/12] bpf: Avoid allocating small buffers for map keys and
+Subject: [PATCH 5/5] bpf: Avoid allocating small buffers for map keys and
  values
 
 Cherry-picked from Sultan Alsawaf (tensynos bbf15ff393).
@@ -430,7 +430,7 @@ index 90ce97f34..89722abce 100644
 From 79c872df32b1a4b7a3c6ca5b7ae7ed4511309b92 Mon Sep 17 00:00:00 2001
 From: Nurdyansa <nurdyansa@gmail.com>
 Date: Thu, 10 Dec 2026 00:40:43 +0300
-Subject: [PATCH 06/12] arm64: lse: Always use LSE atomic instructions
+Subject: [PATCH 6/6] arm64: lse: Always use LSE atomic instructions
 
 Adapted from Sultan Alsawaf (tensynos ba2d8b8088) while keeping the
 2-arg ARM64_LSE_ATOMIC_INSN(llsc, lse) signature intact for BUILD_FIPS140_KO.
@@ -554,72 +554,10 @@ index 7c7ea8c55..b726b4974 100644
 2.56.1
 
 
-From 268df5f68718e89755f91e9b4308d725bfb30d08 Mon Sep 17 00:00:00 2001
-From: Nurdyansa <nurdyansa@gmail.com>
-Date: Thu, 10 Dec 2026 00:40:43 +0300
-Subject: [PATCH 07/12] f2fs: Avoid dynamic memory allocation in
- f2fs_match_ci_name()
-
-Cherry-picked from Sultan Alsawaf (tensynos d7102f2756).
----
- fs/f2fs/dir.c | 15 +++++++++++----
- 1 file changed, 11 insertions(+), 4 deletions(-)
-
-diff --git a/fs/f2fs/dir.c b/fs/f2fs/dir.c
-index bde28918e..47b28db5b 100644
---- a/fs/f2fs/dir.c
-+++ b/fs/f2fs/dir.c
-@@ -10,6 +10,7 @@
- #include <linux/f2fs_fs.h>
- #include <linux/sched/signal.h>
- #include <linux/unicode.h>
-+#include <linux/sizes.h>
- #include "f2fs.h"
- #include "node.h"
- #include "acl.h"
-@@ -207,6 +208,7 @@ static int f2fs_match_ci_name(const struct inode *dir, const struct qstr *name,
- 	const struct unicode_map *um = sb->s_encoding;
- 	struct fscrypt_str decrypted_name = FSTR_INIT(NULL, de_name_len);
- 	struct qstr entry = QSTR_INIT(de_name, de_name_len);
-+	unsigned char decname_onstack[SZ_128] __aligned(sizeof(long));
- 	int res;
- 
- 	if (IS_ENCRYPTED(dir)) {
-@@ -216,9 +218,13 @@ static int f2fs_match_ci_name(const struct inode *dir, const struct qstr *name,
- 		if (WARN_ON_ONCE(!fscrypt_has_encryption_key(dir)))
- 			return -EINVAL;
- 
--		decrypted_name.name = kmalloc(de_name_len, GFP_KERNEL);
--		if (!decrypted_name.name)
--			return -ENOMEM;
-+		if (de_name_len <= sizeof(decname_onstack)) {
-+			decrypted_name.name = decname_onstack;
-+		} else {
-+			decrypted_name.name = kmalloc(de_name_len, GFP_KERNEL);
-+			if (!decrypted_name.name)
-+				return -ENOMEM;
-+		}
- 		res = fscrypt_fname_disk_to_usr(dir, 0, 0, &encrypted_name,
- 						&decrypted_name);
- 		if (res < 0)
-@@ -240,7 +246,8 @@ static int f2fs_match_ci_name(const struct inode *dir, const struct qstr *name,
- 		res = (res == 0);
- 	}
- out:
--	kfree(decrypted_name.name);
-+	if (decrypted_name.name != decname_onstack)
-+		kfree(decrypted_name.name);
- 	return res;
- }
- #endif /* CONFIG_UNICODE */
--- 
-2.56.1
-
-
 From 1ea00829024c2b21134b441c67057991a44e074c Mon Sep 17 00:00:00 2001
 From: Nurdyansa <nurdyansa@gmail.com>
 Date: Thu, 10 Dec 2026 00:40:43 +0300
-Subject: [PATCH 08/12] arm64: lib: Remove fallback to generic crc32
+Subject: [PATCH 7/7] arm64: lib: Remove fallback to generic crc32
 
 Cherry-picked from Sultan Alsawaf (tensynos 6384a2b6b9).
 ---
@@ -662,7 +600,7 @@ index 8340dccff..6c6e13e43 100644
 From 61e397411a72a3e42843fedb22490095254acb67 Mon Sep 17 00:00:00 2001
 From: Nurdyansa <nurdyansa@gmail.com>
 Date: Thu, 10 Dec 2026 00:41:04 +0300
-Subject: [PATCH 09/12] mm: Stop kswapd early when nothing's waiting for it to
+Subject: [PATCH 8/8] mm: Stop kswapd early when nothing's waiting for it to
  free pages
 
 Squashed Sultan Alsawaf tensynos e0adb7f63d + 41d2838014 using global
@@ -766,7 +704,7 @@ index 583db4256..b4eebd50e 100644
 From 4668a12485a7b2504244161a882d4777049fe97d Mon Sep 17 00:00:00 2001
 From: Nurdyansa <nurdyansa@gmail.com>
 Date: Thu, 10 Dec 2026 00:41:04 +0300
-Subject: [PATCH 10/12] sched/rt: Don't try push tasks if there are none
+Subject: [PATCH 9/9] sched/rt: Don't try push tasks if there are none
 
 Cherry-picked from Sultan Alsawaf (tensynos 4ae05ee91d).
 ---
@@ -797,7 +735,7 @@ index fff8a52a0..18a3e901d 100644
 From 31f482b758edce8ed1672e0892f71e7be59e1013 Mon Sep 17 00:00:00 2001
 From: Nurdyansa <nurdyansa@gmail.com>
 Date: Thu, 10 Dec 2026 00:41:04 +0300
-Subject: [PATCH 11/12] binder: Stub out debug prints by default
+Subject: [PATCH 10/10] binder: Stub out debug prints by default
 
 Cherry-picked from Sultan Alsawaf (tensynos a5b967985d).
 ---
@@ -854,7 +792,7 @@ index 50909352b..c1dfc1aa0 100644
 From 59ae59ee0c34e35c043715cdd0191f100f154040 Mon Sep 17 00:00:00 2001
 From: Nurdyansa <nurdyansa@gmail.com>
 Date: Thu, 10 Dec 2026 00:41:04 +0300
-Subject: [PATCH 12/12] mbcache: Speed up cache entry creation (fix
+Subject: [PATCH 11/11] mbcache: Speed up cache entry creation (fix
  MBE_REUSABLE_B bitmask)
 
 Cherry-picked from Sultan Alsawaf (tensynos 8fc32a19e2) with bugfix:
