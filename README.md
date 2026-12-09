@@ -92,6 +92,7 @@ Sina Kernel v1.1 includes the KMI-safe Droidspaces patch and config set verified
   - **Sched**: iterated idle CPUs in ascending order during `_nohz_idle_balance()`, disabled `TTWU_QUEUE` (`NO_TTWU_QUEUE`, keeping exported symbols intact), and skipped RT push IPIs when `!has_pushable_tasks()`
   - **Hot paths & ARM64**: stack-buffer fast paths for small BPF map keys/values (`kernel/bpf/syscall.c`); unconditionally used LSE atomics (preserving `BUILD_FIPS140_KO` signature) and hardware CRC32 without alternative fallbacks; stubbed out `binder_debug()`/`binder_user_error()` when `DEBUG` is off
   - **mbcache bugfix**: applied `mbcache: Speed up cache entry creation` (`8fc32a19e2`) with a fix for Sultan's bitmask bug (`BIT(MBE_REUSABLE_B)` instead of raw enum index `MBE_REUSABLE_B`)
+- **Preserved 8,888/8,888 full-GKI `.stg` ABI CRCs**: cleared `LZ4LIB_VISIBILITY` (`__attribute__((visibility("default")))`) in `lib/lz4/lz4.h` so `LZ4_compress_default` (`0x4f4d78c5`) and `LZ4_decompress_safe` (`0xc7c1107a`) match `android/abi_gki_aarch64.stg` bit-for-bit
 
 ### Sina Kernel v1.0
 - Rebranded fork to **Sina Kernel v1.0** (`-Sina-v1.0` / `-Sina-v1.0-SukiSU`, `/sys/kernel/sina/{version,features}`, `SinaKernel-*.zip`)

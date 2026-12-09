@@ -567,12 +567,36 @@ PY
 stage_lz4(){
   say "lz4: v1.10.0 + arm64 NEON decompression"
   apply "$REPO/patches/lz4-1.10.0-arm64-neon-6.1.patch"
+  python3 - "$C/lib/lz4/lz4.h" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p, "r", encoding="utf-8").read()
+old = """#ifndef LZ4LIB_VISIBILITY
+#if defined(__GNUC__) && (__GNUC__ >= 4)
+#define LZ4LIB_VISIBILITY __attribute__((visibility("default")))
+#else
+#define LZ4LIB_VISIBILITY
+#endif
+#endif"""
+new = """/*
+ * Keep LZ4LIB_VISIBILITY empty in kernel builds: __attribute__((visibility("default")))
+ * alters genksyms CRCs for LZ4_compress_default (0x4f4d78c5) and LZ4_decompress_safe
+ * (0xc7c1107a) against android/abi_gki_aarch64.stg while kernel exports use EXPORT_SYMBOL().
+ */
+#ifndef LZ4LIB_VISIBILITY
+#define LZ4LIB_VISIBILITY
+#endif"""
+if old in s:
+    with open(p, "w", encoding="utf-8", newline="\n") as f:
+        f.write(s.replace(old, new, 1))
+PY
   add_feature lz4
   commit "$BRAND: lz4 LZ4 v1.10.0 + arm64 NEON decompressor
 
 Port by yuhangle (Action_OneplusAce3v_SukiSU 276937a6) of upstream LZ4
-v1.10.0 and the lz4armv8 NEON decompressor. Used by zram (with tools/zram_lz4.sh),
-f2fs compression and incfs. No stock module imports LZ4 symbols."
+v1.10.0 and the lz4armv8 NEON decompressor (with LZ4LIB_VISIBILITY kept empty
+to preserve exact GKI .stg CRCs for LZ4_compress_default/LZ4_decompress_safe).
+Used by zram (with tools/zram_lz4.sh), f2fs compression and incfs."
 }
 
 # ------------------------------------------------------------------------------------------------ clang18 (opt-in legacy)

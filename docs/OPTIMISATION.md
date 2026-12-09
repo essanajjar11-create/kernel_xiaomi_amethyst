@@ -37,6 +37,7 @@ Every item below is **100% KMI-safe** (zero exported struct layout or CRC breaka
    - Sina Kernel v1.1 wires `fs/erofs/decompressor.c` to `LZ4_arm64_decompress_safe[_partial]` **strictly when `maptype != 3` (`dip = false`)**.
    - **Why `maptype != 3` is required:** `lib/lz4/lz4armv8/lz4armv8.S` executes two `stp q0, q1` stores per loop and can overshoot `dst` by up to **62 bytes** (`offset=31`), whereas EROFS in-place decompression (`maptype == 3`) only guarantees a **48-byte** output margin (`(inputsize >> 8) + 32`) on 4 KiB pclusters. Keeping `maptype == 3` on the bounds-checked C decoder prevents overwriting unread compressed input while accelerating non-in-place reads across `/system`, `/vendor`, and `/product`.
    - Note: `lib/lz4/Makefile` retains local `ccflags-y += -O3` for tight compression loops even though global kernel `-O3` was dropped.
+   - `lib/lz4/lz4.h` keeps `LZ4LIB_VISIBILITY` empty (dropping upstream's userspace `__attribute__((visibility("default")))`) so `genksyms` emits the exact stock GKI `.stg` CRCs for `LZ4_compress_default` (`0x4f4d78c5`) and `LZ4_decompress_safe` (`0xc7c1107a`), passing all 8,888 symbols in `tools/stg_abi_gate.py`.
 
 3. **ARM64 CE/NEON crypto drivers**
    - Enabled `CONFIG_CRYPTO_CHACHA20_NEON=y`, `CONFIG_CRYPTO_POLY1305_NEON=y`, and `CONFIG_CRYPTO_AES_ARM64_CE_CCM=y` (accelerates WireGuard tunnels and Wi-Fi WPA2/WPA3 CCMP).
