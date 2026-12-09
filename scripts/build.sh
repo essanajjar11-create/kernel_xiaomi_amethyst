@@ -172,7 +172,7 @@ stage_setup_clang20(){ setup_clang r547379; }   # AOSP clang 20.0.0 (Android 16 
 stage_build(){
   say "build (lto=$LTO, jobs=$JOBS) -> $OUT"
   cd "$TOP"
-  local lto=() startup=() build_flags=()
+  local lto=() startup=() build_flags=() epoch_flags=()
   [ "$LTO" = default ] || lto=(--lto="$LTO")
   if [ -n "${BAZEL_STARTUP_FLAGS:-}" ]; then
     read -r -a startup <<< "$BAZEL_STARTUP_FLAGS" || true
@@ -180,7 +180,18 @@ stage_build(){
   if [ -n "${BAZEL_BUILD_FLAGS:-}" ]; then
     read -r -a build_flags <<< "$BAZEL_BUILD_FLAGS" || true
   fi
-  env -u BUILD_NUMBER tools/bazel "${startup[@]}" run --config=stamp "${lto[@]}" --jobs="$JOBS" "${build_flags[@]}" \
+  # common/ is dropped from the Kleaf repo manifest (sina.xml), so stamp.bzl omits it from
+  # STABLE_SOURCE_DATE_EPOCHS and _setup_env.sh falls back to 0 (1970). Pass the kernel
+  # commit timestamp explicitly via --action_env so uname -v carries a reproducible date.
+  local src_epoch="${SOURCE_DATE_EPOCH:-$(git -C "$TOP/common" log -1 --format=%ct 2>/dev/null || true)}"
+  if [[ "$src_epoch" =~ ^[0-9]+$ ]]; then
+    epoch_flags=("--action_env=SOURCE_DATE_EPOCH=$src_epoch")
+    say "SOURCE_DATE_EPOCH=$src_epoch"
+  elif [ -n "$src_epoch" ]; then
+    die "invalid non-numeric SOURCE_DATE_EPOCH='$src_epoch'"
+  fi
+  env -u BUILD_NUMBER tools/bazel "${startup[@]}" run --config=stamp "${lto[@]}" --jobs="$JOBS" \
+      "${epoch_flags[@]}" "${build_flags[@]}" \
       //common:kernel_aarch64_dist -- --dist_dir="$OUT"
   [ -f "$OUT/Image" ] || die "no Image in $OUT"
   strings "$OUT/Image" | grep '^Linux version [0-9]' | head -1 || true
