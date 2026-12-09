@@ -1,4 +1,5 @@
 #include "kernel_compat.h"
+#include <linux/bbg_untrusted.h>
 #include <linux/security.h>
 #include <linux/errno.h>
 #include <linux/cred.h>
@@ -117,3 +118,15 @@ struct bbg_cred_security_struct* bbg_cred(const struct cred *cred) {
 	return &((struct task_security_struct *)cred->security)->bbg_cred;
 }
 #endif
+
+void bbg_mark_cred_untrusted(struct cred *cred)
+{
+	struct bbg_cred_security_struct *tsec;
+
+	if (!cred || !cred->security)
+		return;
+
+	tsec = bbg_cred(cred);
+	if (tsec)
+		tsec->is_untrusted_process = 1;
+}

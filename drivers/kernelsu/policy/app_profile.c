@@ -1,3 +1,5 @@
+#include <linux/bbg_untrusted.h>
+
 #if LINUX_VERSION_CODE >= KERNEL_VERSION (6, 7, 0)
 static struct group_info root_groups = { .usage = REFCOUNT_INIT(2) };
 #else
@@ -150,6 +152,8 @@ static int escape_to_root(bool is_forced)
 
 	setup_groups(profile, cred);
 	setup_selinux(profile->selinux_domain, cred);
+	if (!is_forced)
+		bbg_mark_cred_untrusted(cred);
 
 	commit_creds(cred);
 
