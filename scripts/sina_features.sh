@@ -30,6 +30,7 @@
 #   crypto_ce_neon  enable ARM64 CE/NEON crypto (ChaCha20, Poly1305, AES-CCM)
 #   susfs_nolog     SUSFS_LOG{I,E}_RL stubs, latent -Werror cleanups, and disable CONFIG_KSU_SUSFS_ENABLE_LOG
 #   droidspaces     GKI 6.1 task_struct KABI 6-8 patch + CAP_SYS_ADMIN userns guard + 5 KMI-safe configs
+#   nomount         NoMount v2.3.1 (maxsteeel/nomount) VFS redirection subsystem (CONFIG_NOMOUNT=y)
 #
 # Opt-in stages (not in "all"):
 #   base            apply base-6.1.176-techamethyst-susfs.patch + revert-drm-valid-clones-check.patch
@@ -64,12 +65,14 @@ KSUN_VERSION=${KSUN_VERSION:-33554}; KSUN_TAG=${KSUN_TAG:-v3.4.2}
 SUKI_REPO=${SUKI_REPO:-https://github.com/SukiSU-Nova/SukiSU-Nova}
 SUKI_REF=${SUKI_REF:-5a3ec4145059ed2c4f22c70a16a28a616e104c33}   # builtin-new 2026-11-16 (UAPI 6 = manager v3.0.0)
 SUKI_VERSION=${SUKI_VERSION:-30007}; SUKI_TAG=${SUKI_TAG:-v3.0.0}
+NOMOUNT_REPO=${NOMOUNT_REPO:-https://github.com/maxsteeel/nomount}
+NOMOUNT_REF=${NOMOUNT_REF:-6849f00a342b80338fb4398765f75f014dbcd557}   # v2.3.1 + virtual backing paths fix (#129)
 DEFC=$C/arch/arm64/configs/gki_defconfig
 
 ALL_STAGES=(
   brand misc net cifs ntsync bbg bbrv3 perf opt lz4 fq clang20 ksun
   sched_mm_power cpuidle_fix booster_fix cpufreq_fix
-  lazy_rcu erofs_lz4_neon crypto_ce_neon susfs_nolog droidspaces
+  lazy_rcu erofs_lz4_neon crypto_ce_neon susfs_nolog droidspaces nomount
 )
 
 TMP_PATHS=()
@@ -1057,6 +1060,66 @@ PY
   setcfg CONFIG_MACVLAN y
   add_feature droidspaces
   commit "arm64: configs: enable KMI-safe Droidspaces container options"
+}
+
+# ------------------------------------------------------------------------------------------------ nomount
+# Built-in NoMount VFS path redirection subsystem (maxsteeel/nomount v2.3.1 / 6849f00a34).
+# Vendored directly under fs/nomount/ (no external symlink that would break Kleaf sandboxes).
+# Modifies 0 exported kernel structs and exports 0 symbols -> 100% KMI-safe.
+stage_nomount(){
+  say "nomount: integrate NoMount (${NOMOUNT_REF:0:10}) and enable CONFIG_NOMOUNT=y"
+  if [ "${NOMOUNT_UPDATE:-0}" = 1 ] \
+     || [ ! -f "$C/fs/nomount/nomount.c" ] \
+     || ! grep -q 'source "fs/nomount/Kconfig"' "$C/fs/Kconfig" \
+     || ! grep -q 'nomount/' "$C/fs/Makefile"; then
+    local nm; nm=$(mktemp_dir)
+    git -C "$nm" init -q
+    git -C "$nm" remote add origin "$NOMOUNT_REPO"
+    git -C "$nm" fetch -q --depth 1 origin "$NOMOUNT_REF" 2>/dev/null \
+      || git -C "$nm" fetch -q origin \
+      || die "fetch $NOMOUNT_REPO $NOMOUNT_REF"
+    git -C "$nm" checkout -q -f "$NOMOUNT_REF" || die "checkout $NOMOUNT_REF"
+    mkdir -p "$C/fs/nomount"
+    git -C "$nm" archive HEAD kernel/src | tar -x -C "$C/fs/nomount" --strip-components=2
+    python3 - "$C/fs/nomount" "$C/fs/Kconfig" "$C/fs/Makefile" <<'PY'
+import os, sys
+nm_dir, fs_kconfig, fs_makefile = sys.argv[1:]
+for fn in os.listdir(nm_dir):
+    p = os.path.join(nm_dir, fn)
+    if os.path.isfile(p):
+        with open(p, "rb") as f:
+            raw = f.read().replace(b"\r\n", b"\n")
+        with open(p, "wb") as f:
+            f.write(raw)
+        os.chmod(p, 0o644)
+
+with open(fs_kconfig, "r", encoding="utf-8") as f:
+    kc = f.read()
+src_line = 'source "fs/nomount/Kconfig"'
+if src_line not in kc:
+    idx = kc.rfind("\nendmenu")
+    if idx == -1:
+        sys.exit(f"could not locate endmenu in {fs_kconfig}")
+    kc = kc[:idx] + f"\n{src_line}\n" + kc[idx:]
+    with open(fs_kconfig, "w", encoding="utf-8", newline="\n") as f:
+        f.write(kc)
+
+with open(fs_makefile, "r", encoding="utf-8") as f:
+    mk = f.read()
+mk_line = "obj-$(CONFIG_NOMOUNT)\t\t+= nomount/"
+if "nomount/" not in mk:
+    if not mk.endswith("\n"):
+        mk += "\n"
+    mk += mk_line + "\n"
+    with open(fs_makefile, "w", encoding="utf-8", newline="\n") as f:
+        f.write(mk)
+PY
+    rm -rf "$nm"
+    commit "fs/nomount: integrate NoMount v2.3.1 (${NOMOUNT_REF:0:10}) VFS redirection subsystem"
+  fi
+  setcfg CONFIG_NOMOUNT y
+  add_feature nomount
+  commit "arm64: configs: enable CONFIG_NOMOUNT=y and record nomount feature"
 }
 
 # ------------------------------------------------------------------------------------------------ sukisu (opt-in)

@@ -2,7 +2,7 @@
 
 GKI kernel for the **Redmi Note 14 Pro+ 5G (`amethyst`)**, SM7635 "volcano" (Snapdragon 7s Gen 3), forked from [BluedMC](https://github.com/BluedMC-Amethyst/kernel_xiaomi_amethyst) and built on Google's **android14-6.1-2026-09_r10** (Linux **6.1.176**).
 
-It combines the [TechAmethyst](https://github.com/TheTechGuy69/techamethyst-kernel) base, the HyperOS display-flicker fix, curated [WildKernels](https://github.com/WildKernels/GKI_KernelSU_SUSFS) features, ARM64 NEON/CE accelerations, KMI-safe [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS) container support, and SM7635 Clang 20 tuning — in both **KernelSU-Next** and **SukiSU Nova** variants.
+It combines the [TechAmethyst](https://github.com/TheTechGuy69/techamethyst-kernel) base, the HyperOS display-flicker fix, curated [WildKernels](https://github.com/WildKernels/GKI_KernelSU_SUSFS) features, built-in [NoMount](https://github.com/maxsteeel/nomount) VFS path redirection, ARM64 NEON/CE accelerations, KMI-safe [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS) container support, and SM7635 Clang 20 tuning — in both **KernelSU-Next** and **SukiSU Nova** variants.
 
 The Android GKI KMI stays intact so Xiaomi's prebuilt HyperOS 3 vendor modules keep loading. Every build is gated against all 38,942 stock HyperOS 3 module imports (`tools/kmi_gate.sh`), all 8,888 full-GKI `.stg` symbols + Kleaf KMI violation checks (`tools/stg_abi_gate.py`), and post-build resolved `.config` verification (`tools/verify_config.py`).
 
@@ -45,6 +45,7 @@ Sina Kernel v1.0 feature set (reproducible stage-by-stage via `scripts/sina_feat
 | `lz4` / `erofs_lz4_neon` | LZ4 v1.10.0 + ARM64 NEON decompressor (`lz4armv8`) for ZRAM/F2FS/incfs, plus **safe EROFS wiring** restricted to non-in-place pclusters (`maptype != 3`, avoiding the 62 B `stp q0, q1` overshoot on 48 B in-place margins) |
 | `crypto_ce_neon` | ARM64 CE/NEON crypto enabled: `CONFIG_CRYPTO_CHACHA20_NEON=y`, `CONFIG_CRYPTO_POLY1305_NEON=y`, `CONFIG_CRYPTO_AES_ARM64_CE_CCM=y` (WireGuard & WPA2/3) |
 | `droidspaces` | KMI-safe **[Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)** Linux container support (details below) |
+| `nomount` | Built-in **[NoMount](https://github.com/maxsteeel/nomount)** v2.3.1 (`6849f00a34`, `CONFIG_NOMOUNT=y`) VFS path redirection framework |
 | `sched_mm_power` | Curated 26-commit scheduler/mm/power series (`patches/v1.5-sched-mm-power.patch`): stack-buffer alloc reductions, `WQ_POWER_EFFICIENT_DEFAULT`, swap `page-cluster=0`, `vm_swappiness=100` (for 12 GB ZRAM+LZ4), low-battery cpufreq fix, booster lock |
 | `cpuidle_fix` | Fixes `__CPU_PM_CPU_IDLE_ENTER()` overwriting `need_resched()` `-1` return via `cpu_pm_enter()` |
 | `booster_fix` | Expands `task_is_booster()` to cover HyperOS 3 `init.kernel.pos` and `system_perf_ini`, returning `0` instead of `-EPERM` so init `.rc` logs stay clean |
@@ -85,6 +86,7 @@ Sina Kernel v1.0 includes the KMI-safe Droidspaces patch and config set verified
 - Rebranded fork to **Sina Kernel v1.0** (`-Sina-v1.0` / `-Sina-v1.0-SukiSU`, `/sys/kernel/sina/{version,features}`, `SinaKernel-*.zip`)
 - **Removed AutoFDO** completely (profile binary, `tools/afdo/` recorder module & WebUI, `docs/AUTOFDO.md`, Makefile profile hooks)
 - **Added Droidspaces support** (`patches/droidspaces-sysvipc-kabi-6-7-8.patch` + 5 KMI-safe configs)
+- **Integrated NoMount v2.3.1** (`maxsteeel/nomount` `6849f00a34`, built-in `CONFIG_NOMOUNT=y`) under `fs/nomount/`
 - **Enabled Lazy RCU** by default (`CONFIG_RCU_LAZY_DEFAULT_OFF=n`)
 - **Wired EROFS to ARM64 NEON LZ4** safely for non-in-place pclusters (`maptype != 3`)
 - **Enabled ARM64 CE/NEON crypto** (`CHACHA20_NEON`, `POLY1305_NEON`, `AES_ARM64_CE_CCM`)
@@ -206,7 +208,7 @@ SINA_VER=v1.0 scripts/sina_features.sh base all sukisu   # SukiSU Nova variant
 
 ## Credits
 
-[BluedMC-Amethyst](https://github.com/BluedMC-Amethyst/kernel_xiaomi_amethyst) · [TechAmethyst](https://github.com/TheTechGuy69/techamethyst-kernel) (TheTechGuy69) · [WildKernels](https://github.com/WildKernels/GKI_KernelSU_SUSFS) · [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) (rifsxd & pershoot fork) · [SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova) · [susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu) (simonpunk) · [Baseband-guard](https://github.com/vc-teahouse/Baseband-guard) (vc-teahouse) · [Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) (ravindu644) · Sultan Alsawaf & chkndrp · yuhangle (LZ4 1.10 ARM64 NEON port) · AnyKernel3 (osm0sis & WildKernels arm64 tools) · Google Android Common Kernel & Kleaf.
+[BluedMC-Amethyst](https://github.com/BluedMC-Amethyst/kernel_xiaomi_amethyst) · [TechAmethyst](https://github.com/TheTechGuy69/techamethyst-kernel) (TheTechGuy69) · [WildKernels](https://github.com/WildKernels/GKI_KernelSU_SUSFS) · [KernelSU-Next](https://github.com/KernelSU-Next/KernelSU-Next) (rifsxd & pershoot fork) · [SukiSU-Nova](https://github.com/SukiSU-Nova/SukiSU-Nova) · [susfs4ksu](https://gitlab.com/simonpunk/susfs4ksu) (simonpunk) · [NoMount](https://github.com/maxsteeel/nomount) (maxsteeel) · [Baseband-guard](https://github.com/vc-teahouse/Baseband-guard) (vc-teahouse) · [Droidspaces-OSS](https://github.com/ravindu644/Droidspaces-OSS) (ravindu644) · Sultan Alsawaf & chkndrp · yuhangle (LZ4 1.10 ARM64 NEON port) · AnyKernel3 (osm0sis & WildKernels arm64 tools) · Google Android Common Kernel & Kleaf.
 
 ## License
 

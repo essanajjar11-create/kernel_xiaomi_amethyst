@@ -75,6 +75,10 @@ Every item below is **100% KMI-safe** (zero exported struct layout or CRC breaka
      - `optimized_mem_operations` & `file_struct_8bytes_align`: complete no-ops on 64-bit arm64 (`__HAVE_ARCH_MEM*` defined; `struct file` already 8-byte aligned).
      - `add_timeout_wakelocks_globally` & `reduce_freeze_timeout`: retained in skip list (500 ms wakelock expiry and 1 s freeze timeout conflict with slow-suspending `icnss`).
 
+10. **Built-in NoMount (`CONFIG_NOMOUNT=y`)**
+    - Vendored `maxsteeel/nomount` v2.3.1 (`6849f00a34`, including virtual backing paths fix #129) directly under `fs/nomount/` (without symlinks outside the tree, keeping Kleaf builds hermetic).
+    - Exports `0` symbols, modifies `0` exported kernel structs, and uses existing `CONFIG_KEYS=y` + `CONFIG_OVERLAY_FS=y` → **100% KMI-safe**.
+
 ## 3. ZRAM compressor (`tools/zram_lz4.sh`)
 
 HyperOS disables Qualcomm's low-RAM `lz4` path (`vendor.zram.disable=1`) and configures `zram0` via `system_ext/xbin/system_perf_init` (12 GB disksize + 4–6 GB flash writeback) without writing `comp_algorithm`, leaving stock `zram.ko` on **`lzo-rle`**.
