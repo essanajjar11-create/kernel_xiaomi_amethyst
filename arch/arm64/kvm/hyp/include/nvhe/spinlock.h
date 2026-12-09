@@ -57,8 +57,7 @@ static inline void hyp_spin_lock(hyp_spinlock_t *lock)
 "	cbnz	%w2, 1b\n",
 	/* LSE atomics */
 "	mov	%w2, #(1 << 16)\n"
-"	ldadda	%w2, %w0, %3\n"
-	__nops(3))
+"	ldadda	%w2, %w0, %3\n")
 
 	/* Did we get the lock? */
 "	eor	%w1, %w0, %w0, ror #16\n"
@@ -91,8 +90,7 @@ static inline void hyp_spin_unlock(hyp_spinlock_t *lock)
 	"	stlrh	%w1, %0",
 	/* LSE atomics */
 	"	mov	%w1, #1\n"
-	"	staddlh	%w1, %0\n"
-	__nops(1))
+	"	staddlh	%w1, %0\n")
 	: "=Q" (lock->owner), "=&r" (tmp)
 	:
 	: "memory");

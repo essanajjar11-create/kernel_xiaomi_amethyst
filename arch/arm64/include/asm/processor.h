@@ -358,9 +358,11 @@ static inline void prefetchw(const void *ptr)
 #define ARCH_HAS_SPINLOCK_PREFETCH
 static inline void spin_lock_prefetch(const void *ptr)
 {
+#if !defined(CONFIG_ARM64_LSE_ATOMICS) || defined(BUILD_FIPS140_KO)
 	asm volatile(ARM64_LSE_ATOMIC_INSN(
 		     "prfm pstl1strm, %a0",
 		     "nop") : : "p" (ptr));
+#endif
 }
 
 extern unsigned long __ro_after_init signal_minsigstksz; /* sigframe size */
