@@ -319,27 +319,7 @@ int get_pkg_from_apk_dir_path(char *pkg, const char *path)
 
 bool is_manager_apk(char *path)
 {
-	// dummy.keystore
-	if (check_v2_signature(path, 0x363, "4359c171f32543394cbc23ef908c4bb94cad7c8087002ba164c8230948c21549"))
-		return true;
-
-	// kernelsu suksisu2
-	if (check_v2_signature(path, 0x35c, "56695cfa454a72060641830a5c64297aaf3f21f8d55db4a21f83d9ab5be0cd19"))
-		return true;
-
-	// kernelsu suksisu
-	if (check_v2_signature(path, EXPECTED_SIZE, EXPECTED_HASH))
-		return true;
-
-	// KOWX712/KernelSU
-	if (check_v2_signature(path, 0x375, "484fcba6e6c43b1fb09700633bf2fb4758f13cb0b2f4457b80d075084b26c588"))
-		return true;
-
-	// midori01/KernelSU
-	if (check_v2_signature(path, 0x0368, "b9ee6759de4794f954883458b722b97ae6527cb7709a051db9a2348c0eea1e42"))
-		return true;
-
-	return false;
+	return check_v2_signature(path, EXPECTED_SIZE, EXPECTED_HASH);
 }
 
 bool ksu_check_apk_signature(char *path, unsigned int size, const char *hash)
