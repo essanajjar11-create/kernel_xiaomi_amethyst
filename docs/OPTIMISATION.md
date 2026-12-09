@@ -1,6 +1,6 @@
 # Sina Kernel Optimisation & KMI Notes (`amethyst`)
 
-Technical notes for **Sina Kernel v1.0** on Redmi Note 14 Pro+ 5G (`amethyst`, SM7635 "volcano", HyperOS 3.0 vendor modules), built on **Linux 6.1.176** (`android14-6.1-2026-09_r10`) with **AOSP Clang 20 (`r547379`)**, `-mtune=cortex-a720`, `-O2`, and full LTO.
+Technical notes for **Sina Kernel v1.1** on Redmi Note 14 Pro+ 5G (`amethyst`, SM7635 "volcano", HyperOS 3.0 vendor modules), built on **Linux 6.1.176** (`android14-6.1-2026-09_r10`) with **AOSP Clang 20 (`r547379`)**, `-mtune=cortex-a720`, `-O2`, and full LTO.
 
 ## 1. What the GKI `Image` actually controls
 
@@ -24,7 +24,7 @@ Fixed ABI constraints (changing these breaks vendor module loading):
 
 > **Historical note on sublevel:** Early v1.1 notes assumed anything newer than 6.1.138 would cause HyperOS display flicker. The root cause was later identified by chkndrp as ACK commit `ffb55ddf2685` ("drm: Add valid clones check", introduced in 6.1.141). Reverting it (`patches/revert-drm-valid-clones-check.patch`) allows Linux **6.1.176** to run cleanly on HyperOS 3 without flicker.
 
-## 2. Active kernel-side wins in Sina Kernel v1.0
+## 2. Active kernel-side wins in Sina Kernel v1.1
 
 Every item below is **100% KMI-safe** (zero exported struct layout or CRC breakage):
 
@@ -34,7 +34,7 @@ Every item below is **100% KMI-safe** (zero exported struct layout or CRC breaka
 
 2. **LZ4 v1.10.0 + ARM64 NEON (`lz4armv8`) including safe EROFS dispatch**
    - `patches/lz4-1.10.0-arm64-neon-6.1.patch` wired `crypto/lz4{,hc}.c`, `fs/f2fs/compress.c`, and `fs/incfs/data_mgmt.c`, but left `fs/erofs/decompressor.c` calling the scalar C path.
-   - Sina Kernel v1.0 wires `fs/erofs/decompressor.c` to `LZ4_arm64_decompress_safe[_partial]` **strictly when `maptype != 3` (`dip = false`)**.
+   - Sina Kernel v1.1 wires `fs/erofs/decompressor.c` to `LZ4_arm64_decompress_safe[_partial]` **strictly when `maptype != 3` (`dip = false`)**.
    - **Why `maptype != 3` is required:** `lib/lz4/lz4armv8/lz4armv8.S` executes two `stp q0, q1` stores per loop and can overshoot `dst` by up to **62 bytes** (`offset=31`), whereas EROFS in-place decompression (`maptype == 3`) only guarantees a **48-byte** output margin (`(inputsize >> 8) + 32`) on 4 KiB pclusters. Keeping `maptype == 3` on the bounds-checked C decoder prevents overwriting unread compressed input while accelerating non-in-place reads across `/system`, `/vendor`, and `/product`.
    - Note: `lib/lz4/Makefile` retains local `ccflags-y += -O3` for tight compression loops even though global kernel `-O3` was dropped.
 
@@ -61,7 +61,7 @@ Every item below is **100% KMI-safe** (zero exported struct layout or CRC breaka
 
 8. **Intentional `vm_swappiness = 100` & HyperOS 3 `task_is_booster()`**
    - Upstream commit `702cbcdfa` changed default `vm_swappiness` in `mm/vmscan.c` from `60` to `100` and returned `-EPERM` to blocked writers.
-   - Sina Kernel v1.0 **intentionally keeps `vm_swappiness = 100`**, which favors reclaiming anonymous pages into 12 GB NEON-LZ4 ZRAM over dropping clean file cache (keeping app/UI pages warmer on UFS 2.2 storage). Users who prefer stock Linux bias can set `vm.swappiness=60` from root after boot.
+   - Sina Kernel v1.1 **intentionally keeps `vm_swappiness = 100`**, which favors reclaiming anonymous pages into 12 GB NEON-LZ4 ZRAM over dropping clean file cache (keeping app/UI pages warmer on UFS 2.2 storage). Users who prefer stock Linux bias can set `vm.swappiness=60` from root after boot.
    - `task_is_booster()` now matches HyperOS 3 comm names (`init.kernel.pos`, `system_perf_ini` alongside `init`, `NodeLooperThrea`, `init.qcom.post_`), and `swappiness_sysctl_handler()` returns `0` instead of `-EPERM` so init `.rc` scripts do not spam permission errors.
 
 9. **Curated WildKernels perf patch set (harmful patches reverted/skipped)**
@@ -78,6 +78,11 @@ Every item below is **100% KMI-safe** (zero exported struct layout or CRC breaka
 10. **Built-in NoMount (`CONFIG_NOMOUNT=y`)**
     - Vendored `maxsteeel/nomount` v2.3.1 (`6849f00a34`, including virtual backing paths fix #129) directly under `fs/nomount/` (without symlinks outside the tree, keeping Kleaf builds hermetic).
     - Exports `0` symbols, modifies `0` exported kernel structs, and uses existing `CONFIG_KEYS=y` + `CONFIG_OVERLAY_FS=y` → **100% KMI-safe**.
+
+11. **12-commit Sultan v1.1 performance series (`patches/v1.1-sultan-perf.patch`)**
+    - **MM**: disables `watermark_boost_factor` (`0`) and `sysctl_compaction_proactiveness` (`0`), and stops `kswapd` early when no allocators are waiting via a global `atomic_long_t kswapd_waiters` (adapted from `tensynos` `e0adb7f63d` + `41d2838014` so ABI-frozen `struct pglist_data` is untouched).
+    - **Sched**: iterates idle CPUs in ascending order during `_nohz_idle_balance()`, disables `TTWU_QUEUE` (`NO_TTWU_QUEUE` while keeping `sysctl_sched_features` exports intact), and skips RT overload push attempts when `!has_pushable_tasks()`.
+    - **ARM64 / Hot-path**: removes runtime LL/SC fallback in `arch/arm64/include/asm/{lse,cmpxchg,percpu,processor}.h` and `nvhe/spinlock.h` (keeping 2-arg `ARM64_LSE_ATOMIC_INSN(llsc, lse)` for `BUILD_FIPS140_KO`), drops `ARM64_HAS_CRC32` fallback branches in `arch/arm64/lib/crc32.S`, uses stack buffers for small BPF map lookups/updates (`kernel/bpf/syscall.c`) and encrypted `f2fs_match_ci_name()` (`fs/f2fs/dir.c`), compiles out `binder_debug()`/`binder_user_error()` prints when `DEBUG` is unset, and speeds up `fs/mbcache.c` entry creation while fixing Sultan's upstream `MBE_REUSABLE_B` enum-vs-`BIT(MBE_REUSABLE_B)` bitmask bug.
 
 ## 3. ZRAM compressor (`tools/zram_lz4.sh`)
 

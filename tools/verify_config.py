@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Post-build resolved `.config` verification gate for Sina Kernel v1.0.
+"""Post-build resolved `.config` verification gate for Sina Kernel v1.1.
 
 Verifies that all required Sina Kernel features survived Kleaf `olddefconfig`
 with expected values (built-in `=y`, explicitly disabled/not set, or exact

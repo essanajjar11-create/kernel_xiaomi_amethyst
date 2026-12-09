@@ -44,14 +44,14 @@
 #
 # usage: sina_features.sh <stage>...   ("all" expands in place; extra args after "all" are preserved,
 #                                       e.g. "sina_features.sh all sukisu")
-# env:   TOP (default ~/SinaKernel/ws)  SINA_VER (default v1.0)  BRAND (default Sina)
+# env:   TOP (default ~/SinaKernel/ws)  SINA_VER (default v1.1)  BRAND (default Sina)
 #        BRAND_NAME (default "Sina Kernel")  KP (WildKernels/kernel_patches checkout)
 #        KP_REF (optional commit/tag pin for KP)  BBG_REF (Baseband-guard commit, pinned)
 set -euo pipefail
 
 TOP=${TOP:-$HOME/SinaKernel/ws}
 C=$TOP/common
-SINA_VER=${SINA_VER:-v1.0}
+SINA_VER=${SINA_VER:-v1.1}
 BRAND=${BRAND:-Sina}
 BRAND_NAME=${BRAND_NAME:-Sina Kernel}
 KP=${KP:-$TOP/../kernel_patches}

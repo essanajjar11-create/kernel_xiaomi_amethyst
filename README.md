@@ -15,15 +15,15 @@ The Android GKI KMI stays intact so Xiaomi's prebuilt HyperOS 3 vendor modules k
 | Phone | Redmi Note 14 Pro+ 5G (`amethyst`) |
 | SoC | SM7635 "volcano": 4× Cortex-A520 + 3× A720 + 1× prime A720 (Armv9.2-A), Adreno 810 |
 | Stock kernel | `6.1.138-android14-11-g0c3d559bcd85` (HyperOS 3.0 vendor) |
-| Sina Kernel | `v1.0` — android14-6.1 GKI, Linux **6.1.176** (`android14-6.1-2026-09_r10`), KMI generation 11 |
+| Sina Kernel | `v1.1` — android14-6.1 GKI, Linux **6.1.176** (`android14-6.1-2026-09_r10`), KMI generation 11 |
 | Compiler | AOSP Clang 20 (`r547379`), `-mtune=cortex-a720`, `-O2`, full LTO |
 
 ## Variants
 
 | Branch | Root solution | Localversion suffix | Zip prefix | Manager |
 |---|---|---|---|---|
-| `kernel` | **KernelSU-Next v3.4.2** + **SUSFS v2.4.0** | `-Sina-v1.0` | `SinaKernel-v1.0-amethyst-*.zip` | KernelSU-Next v3.4.2+ |
-| `kernel-sukisu` | **SukiSU Nova v3.0.0** (`builtin-new`, no KPM) + **SUSFS v2.4.0** | `-Sina-v1.0-SukiSU` | `SinaKernel-v1.0-SukiSU-amethyst-*.zip` | SukiSU Nova v3.0.0+ |
+| `kernel` | **KernelSU-Next v3.4.2** + **SUSFS v2.4.0** | `-Sina-v1.1` | `SinaKernel-v1.1-amethyst-*.zip` | KernelSU-Next v3.4.2+ |
+| `kernel-sukisu` | **SukiSU Nova v3.0.0** (`builtin-new`, no KPM) + **SUSFS v2.4.0** | `-Sina-v1.1-SukiSU` | `SinaKernel-v1.1-SukiSU-amethyst-*.zip` | SukiSU Nova v3.0.0+ |
 
 > Both variants have root built into the kernel image. Use the **stock `init_boot`**, not a Magisk or KSU-LKM-patched one.
 
@@ -34,11 +34,11 @@ Inherited from TechAmethyst & upstream 6.1.176 base:
 - HyperOS display-flicker fix (`patches/revert-drm-valid-clones-check.patch`)
 - NTFS3, wakelock blocker (`/sys/module/wakeup/parameters/ta_ws_block`), MGLRU
 
-Sina Kernel v1.0 feature set (reproducible stage-by-stage via `scripts/sina_features.sh`):
+Sina Kernel v1.1 feature set (reproducible stage-by-stage via `scripts/sina_features.sh`):
 
 | Stage / Feature | What |
 |---|---|
-| `brand` | `uname -r` ends in `-Sina-v1.0` (or `-Sina-v1.0-SukiSU`); read-only status node `/sys/kernel/sina/{version,features}` (`kernel/sina.c`) |
+| `brand` | `uname -r` ends in `-Sina-v1.1` (or `-Sina-v1.1-SukiSU`); read-only status node `/sys/kernel/sina/{version,features}` (`kernel/sina.c`) |
 | `clang20` / `opt` | AOSP Clang 20 (`r547379`), `-mtune=cortex-a720` (fallback `cortex-a710`), kernel default `-O2` (no global `-O3`), full LTO |
 | `bbrv3` / `fq` | TCP **BBRv3** as default congestion control (BBR v1 remains available) + **`fq`** default qdisc for per-flow EDT pacing (`fq_codel` remains built in) |
 | `lazy_rcu` | **Lazy RCU** actually active at boot (`CONFIG_RCU_LAZY=y` with `CONFIG_RCU_LAZY_DEFAULT_OFF=n`, matching bootloader `rcu_nocbs=0-7`) |
@@ -46,6 +46,7 @@ Sina Kernel v1.0 feature set (reproducible stage-by-stage via `scripts/sina_feat
 | `crypto_ce_neon` | ARM64 CE/NEON crypto enabled: `CONFIG_CRYPTO_CHACHA20_NEON=y`, `CONFIG_CRYPTO_POLY1305_NEON=y`, `CONFIG_CRYPTO_AES_ARM64_CE_CCM=y` (WireGuard & WPA2/3) |
 | `droidspaces` | KMI-safe **[Droidspaces](https://github.com/ravindu644/Droidspaces-OSS)** Linux container support (details below) |
 | `nomount` | Built-in **[NoMount](https://github.com/maxsteeel/nomount)** v2.3.1 (`6849f00a34`, `CONFIG_NOMOUNT=y`) VFS path redirection framework |
+| `sultan_v11` | 12-commit Sultan Alsawaf series (`patches/v1.1-sultan-perf.patch`): watermark boost & proactive compaction off, ascending idle balance, `NO_TTWU_QUEUE`, BPF/F2FS stack buffers, LSE atomics & CRC32 fast paths, global `kswapd_waiters`, RT push skip, binder debug stubs, and fixed `mbcache` fast entry creation |
 | `sched_mm_power` | Curated 26-commit scheduler/mm/power series (`patches/v1.5-sched-mm-power.patch`): stack-buffer alloc reductions, `WQ_POWER_EFFICIENT_DEFAULT`, swap `page-cluster=0`, `vm_swappiness=100` (for 12 GB ZRAM+LZ4), low-battery cpufreq fix, booster lock |
 | `cpuidle_fix` | Fixes `__CPU_PM_CPU_IDLE_ENTER()` overwriting `need_resched()` `-1` return via `cpu_pm_enter()` |
 | `booster_fix` | Expands `task_is_booster()` to cover HyperOS 3 `init.kernel.pos` and `system_perf_ini`, returning `0` instead of `-EPERM` so init `.rc` logs stay clean |
@@ -64,7 +65,7 @@ Opt-in build stage (not enabled in default builds):
 
 ### Droidspaces Container Support (KMI-Safe Subset)
 
-Sina Kernel v1.0 includes the KMI-safe Droidspaces patch and config set verified against HyperOS 3 vendor modules (`gate/stock-hyperos3/imports.tsv`):
+Sina Kernel v1.1 includes the KMI-safe Droidspaces patch and config set verified against HyperOS 3 vendor modules (`gate/stock-hyperos3/imports.tsv`):
 
 - **Source patch (`patches/droidspaces-sysvipc-kabi-6-7-8.patch`)**: relocates `task_struct::sysvsem` (8 B) and `task_struct::sysvshm` (16 B) into free `ANDROID_KABI_RESERVE` slots 6–8 (slots 1–3 are already occupied on `android14-6.1`), preserving the 4800-byte `task_struct` layout and genksyms CRCs.
 - **Enabled KMI-safe configs** (in addition to `POSIX_MQUEUE`, `IPC_NS`, `UTS_NS`, `NET_NS`, `OVERLAY_FS`, `VETH`, `BRIDGE`, `TUN`, `SECCOMP`, netfilter/ipset, tmpfs xattr/ACL already built in):
@@ -81,6 +82,14 @@ Sina Kernel v1.0 includes the KMI-safe Droidspaces patch and config set verified
   - `CONFIG_IPV6_SUBTREES` — grows `struct netns_ipv6` and `struct fib6_node`, breaking `init_net` (OpenWrt containers can use `sourcefilter='0'`)
 
 ## Changelog
+
+### Sina Kernel v1.1
+- Bumped kernel version to **Sina Kernel v1.1** (`-Sina-v1.1` / `-Sina-v1.1-SukiSU`, `/sys/kernel/sina/version`)
+- Added 12 KMI-safe Sultan Alsawaf (`tensynos`) commits (`patches/v1.1-sultan-perf.patch`, `sultan_v11` stage):
+  - **MM**: disabled default watermark boosting (`watermark_boost_factor = 0`) and proactive compaction (`sysctl_compaction_proactiveness = 0`); stopped `kswapd` early when no allocators are waiting using global `atomic_long_t kswapd_waiters` (preserving `struct pglist_data` ABI)
+  - **Sched**: iterated idle CPUs in ascending order during `_nohz_idle_balance()`, disabled `TTWU_QUEUE` (`NO_TTWU_QUEUE`, keeping exported symbols intact), and skipped RT push IPIs when `!has_pushable_tasks()`
+  - **Hot paths & ARM64**: stack-buffer fast paths for small BPF map keys/values (`kernel/bpf/syscall.c`) and encrypted `f2fs_match_ci_name()` (`fs/f2fs/dir.c`); unconditionally used LSE atomics (preserving `BUILD_FIPS140_KO` signature) and hardware CRC32 without alternative fallbacks; stubbed out `binder_debug()`/`binder_user_error()` when `DEBUG` is off
+  - **mbcache bugfix**: applied `mbcache: Speed up cache entry creation` (`8fc32a19e2`) with a fix for Sultan's bitmask bug (`BIT(MBE_REUSABLE_B)` instead of raw enum index `MBE_REUSABLE_B`)
 
 ### Sina Kernel v1.0
 - Rebranded fork to **Sina Kernel v1.0** (`-Sina-v1.0` / `-Sina-v1.0-SukiSU`, `/sys/kernel/sina/{version,features}`, `SinaKernel-*.zip`)
@@ -114,8 +123,8 @@ On HyperOS, Xiaomi's prebuilt display driver (`msm_drm` / `mi_disp`) flickers on
 ## Installing (HyperOS 3)
 
 Releases ship AnyKernel3 zips for each variant along with per-variant checksums and kernel configs:
-- `SinaKernel-v1.0-amethyst-YYYYMMDD.zip` + `SHA256SUMS-kernel.txt` + `config-kernel.txt`
-- `SinaKernel-v1.0-SukiSU-amethyst-YYYYMMDD.zip` + `SHA256SUMS-kernel-sukisu.txt` + `config-kernel-sukisu.txt`
+- `SinaKernel-v1.1-amethyst-YYYYMMDD.zip` + `SHA256SUMS-kernel.txt` + `config-kernel.txt`
+- `SinaKernel-v1.1-SukiSU-amethyst-YYYYMMDD.zip` + `SHA256SUMS-kernel-sukisu.txt` + `config-kernel-sukisu.txt`
 
 The zip only replaces the kernel `Image` inside your current `boot` partition — ramdisk, `init_boot`, `vendor_boot`, `dtbo`, and `system_dlkm` are untouched.
 
@@ -134,8 +143,8 @@ The zip only replaces the kernel `Image` inside your current `boot` partition �
 
 **Verify after boot:**
 ```bash
-adb shell uname -r                                   # ...-Sina-v1.0 (or ...-Sina-v1.0-SukiSU)
-adb shell cat /sys/kernel/sina/version               # Sina Kernel v1.0
+adb shell uname -r                                   # ...-Sina-v1.1 (or ...-Sina-v1.1-SukiSU)
+adb shell cat /sys/kernel/sina/version               # Sina Kernel v1.1
 adb shell cat /sys/kernel/sina/features
 adb shell "su -c 'dmesg | grep -ciE \"disagrees about version|Unknown symbol|module verification failed\"'"   # expect 0
 adb shell "su -c 'lsmod | wc -l'"                    # ~494
@@ -185,8 +194,8 @@ Clang downloads are cached via `actions/cache@v4` keyed on the auto-detected `CL
 ```bash
 git -C "$TOP/common" fetch --depth 1 https://android.googlesource.com/kernel/common refs/tags/android14-6.1-2026-09_r10
 git -C "$TOP/common" checkout -B kernel FETCH_HEAD
-SINA_VER=v1.0 scripts/sina_features.sh base all          # KernelSU-Next tree
-SINA_VER=v1.0 scripts/sina_features.sh base all sukisu   # SukiSU Nova variant
+SINA_VER=v1.1 scripts/sina_features.sh base all          # KernelSU-Next tree
+SINA_VER=v1.1 scripts/sina_features.sh base all sukisu   # SukiSU Nova variant
 ```
 
 ### KMI, `.stg` ABI & `.config` Gates
@@ -203,8 +212,8 @@ SINA_VER=v1.0 scripts/sina_features.sh base all sukisu   # SukiSU Nova variant
 | Branch | Content |
 |---|---|
 | `main` | Build/feature scripts (`scripts/`), packaging/gate/ZRAM helpers (`tools/`), AnyKernel3 template (`anykernel/`), patches (`patches/`), stock KMI gate data (`gate/`), GitHub Actions CI, docs |
-| `kernel` | Full Linux 6.1.176 kernel source — **KernelSU-Next v3.4.2 + SUSFS v2.4.0** (`-Sina-v1.0`) |
-| `kernel-sukisu` | Full Linux 6.1.176 kernel source — **SukiSU Nova v3.0.0 + SUSFS v2.4.0** (`-Sina-v1.0-SukiSU`) |
+| `kernel` | Full Linux 6.1.176 kernel source — **KernelSU-Next v3.4.2 + SUSFS v2.4.0** (`-Sina-v1.1`) |
+| `kernel-sukisu` | Full Linux 6.1.176 kernel source — **SukiSU Nova v3.0.0 + SUSFS v2.4.0** (`-Sina-v1.1-SukiSU`) |
 
 ## Credits
 
