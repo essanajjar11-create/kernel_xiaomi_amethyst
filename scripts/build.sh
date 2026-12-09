@@ -10,7 +10,7 @@
 #   scripts/build.sh pack            AnyKernel3 zip + SHA256SUMS (BOOT_IMG=1 also makes a fastboot boot.img)
 #   scripts/build.sh all             build gate pack (setup and setup_clang are separate)
 #
-# env: TOP=~/SinaKernel/ws  OUT=$TOP/out/sina  DIST=$REPO/dist  JOBS=$(nproc)  LTO=full|thin|default
+# env: TOP=~/SinaKernel/ws  OUT=$TOP/out/sina  DIST=$REPO/dist  JOBS=$(nproc)  SYNC_NET_JOBS=4  LTO=full|thin|default
 #      BAZEL_STARTUP_FLAGS / BAZEL_BUILD_FLAGS  (optional extra tools/bazel startup & build flags)
 #      BRAND=Sina  ZIP_PREFIX=SinaKernel  (match localversion suffix -<BRAND>-v<ver>)
 #      CLANG_VERSION=<rNNNNNN>  (optional override for setup_clang; default read from build.config.constants)
@@ -26,6 +26,7 @@ TOP=${TOP:-$HOME/SinaKernel/ws}
 OUT=${OUT:-$TOP/out/sina}
 DIST=${DIST:-$REPO/dist}
 JOBS=${JOBS:-$(nproc)}
+SYNC_NET_JOBS=${SYNC_NET_JOBS:-4}
 LTO=${LTO:-full}
 MANIFEST_BRANCH=${MANIFEST_BRANCH:-common-android14-6.1-2025-06}   # Kleaf build manifest (common/ comes from KERNEL_REPO)
 KERNEL_REPO=${KERNEL_REPO:-https://github.com/essanajjar11-create/kernel_xiaomi_amethyst}
@@ -49,7 +50,7 @@ die(){ printf '\n\033[1;31m[ERROR] %s\033[0m\n' "$*"; exit 1; }
 stage_setup(){
   say "setup Kleaf workspace $TOP ($MANIFEST_BRANCH)"
   mkdir -p "$TOP"; cd "$TOP"
-  [ -d .repo ] || repo init -u https://android.googlesource.com/kernel/manifest -b "$MANIFEST_BRANCH" --depth=1
+  [ -d .repo ] || repo init -u https://android.googlesource.com/kernel/manifest -b "$MANIFEST_BRANCH" --depth=1 --no-clone-bundle
   # common/ is replaced by the Sina Kernel tree; drop it from the sync to save ~2 GB
   mkdir -p .repo/local_manifests
   rm -f .repo/local_manifests/bluedmc.xml
@@ -64,7 +65,25 @@ EOF
   if [ -e prebuilts/clang/host/linux-x86/.git ]; then
     git -C prebuilts/clang/host/linux-x86 checkout -- kleaf/versions.bzl 2>/dev/null || true
   fi
-  repo sync -c --no-tags --no-clone-bundle -j"$JOBS"
+  [[ "$SYNC_NET_JOBS" =~ ^[1-9][0-9]*$ ]] || die "invalid SYNC_NET_JOBS='$SYNC_NET_JOBS'"
+  local attempt=1 max_attempts=4 sync_ok=0 delay=0
+  while [ "$attempt" -le "$max_attempts" ]; do
+    if GIT_CONFIG_COUNT=2 \
+       GIT_CONFIG_KEY_0=http.lowSpeedLimit GIT_CONFIG_VALUE_0=1024 \
+       GIT_CONFIG_KEY_1=http.lowSpeedTime GIT_CONFIG_VALUE_1=60 \
+       repo sync -c --no-tags --no-clone-bundle \
+         --jobs-network="$SYNC_NET_JOBS" --jobs-checkout="$JOBS"; then
+      sync_ok=1
+      break
+    fi
+    if [ "$attempt" -lt "$max_attempts" ]; then
+      delay=$((attempt * 15))
+      say "repo sync attempt $attempt/$max_attempts failed; retrying in ${delay}s..."
+      sleep "$delay"
+    fi
+    attempt=$((attempt + 1))
+  done
+  [ "$sync_ok" -eq 1 ] || die "repo sync failed after $max_attempts attempts"
 
   if [ ! -e common/.git ]; then
     rm -rf common && mkdir -p common

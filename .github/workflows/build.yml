@@ -127,6 +127,7 @@ jobs:
       - name: Setup Kleaf workspace
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          SYNC_NET_JOBS: 4
         run: |
           cfg_key="http.https://github.com/${GITHUB_REPOSITORY}.extraheader"
           cleanup_auth() {
