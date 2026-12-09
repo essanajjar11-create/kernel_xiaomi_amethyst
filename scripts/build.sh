@@ -199,6 +199,17 @@ stage_gate(){
   bash "$REPO/tools/kmi_gate.sh" "$OUT/kernel_aarch64_Module.symvers" "$OUT/gate" "${gate_args[@]}" \
     || die "KMI gate FAILED - vendor modules would not load. Do NOT flash. See $OUT/gate/mismatch.txt"
   say "KMI gate passed"
+
+  local stg="$TOP/common/android/abi_gki_aarch64.stg"
+  [ -f "$stg" ] || die "missing $stg (cannot run full-GKI .stg ABI gate)"
+  say "Full-GKI .stg ABI gate ($stg)"
+  local stg_args=()
+  if [ -d "$TOP/bazel-bin" ]; then
+    stg_args=(--kmi-marker "$TOP/bazel-bin/common/kernel_aarch64_kmi_symbol_list_violations/kernel_aarch64_kmi_symbol_list_violations_checked")
+  fi
+  python3 "$REPO/tools/stg_abi_gate.py" "$stg" "$OUT/kernel_aarch64_Module.symvers" "$OUT/gate/stg_mismatch.txt" "${stg_args[@]}" \
+    || die "Full-GKI .stg ABI gate FAILED - see $OUT/gate/stg_mismatch.txt"
+  say "Full-GKI .stg ABI gate passed"
 }
 
 stage_pack(){

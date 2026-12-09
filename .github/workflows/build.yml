@@ -183,7 +183,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: kmi-mismatch-${{ matrix.slug }}-${{ inputs.lto }}-${{ github.run_number }}
-          path: ${{ env.OUT }}/gate/mismatch.txt
+          path: |
+            ${{ env.OUT }}/gate/mismatch.txt
+            ${{ env.OUT }}/gate/stg_mismatch.txt
           if-no-files-found: ignore
 
       - name: Package
