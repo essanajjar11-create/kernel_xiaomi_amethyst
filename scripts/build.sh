@@ -188,6 +188,21 @@ stage_setup_clang(){
 stage_setup_clang18(){ setup_clang r522817; }   # AOSP clang 18.0.1 (legacy)
 stage_setup_clang20(){ setup_clang r547379; }   # AOSP clang 20.0.0 (Android 16 release compiler)
 
+check_image_sanity(){
+  local img=$1
+  [ -f "$img" ] || die "missing $img (run build first)"
+  local size_bytes min_bytes=$((6 * 1024 * 1024))
+  size_bytes=$(stat -c '%s' "$img" 2>/dev/null || wc -c < "$img")
+  [ "${size_bytes:-0}" -ge "$min_bytes" ] \
+    || die "Image too small ($size_bytes bytes < $min_bytes bytes): $img"
+  local fdesc
+  fdesc=$(file -b "$img")
+  case "${fdesc,,}" in
+    *"linux kernel arm64"*"image"*|*"arm64 boot executable"*) ;;
+    *) die "Image is not an ARM64 Linux kernel Image ($fdesc): $img" ;;
+  esac
+}
+
 stage_build(){
   say "build (lto=$LTO, jobs=$JOBS) -> $OUT"
   cd "$TOP"
@@ -212,7 +227,7 @@ stage_build(){
   env -u BUILD_NUMBER tools/bazel "${startup[@]}" run --config=stamp "${lto[@]}" --jobs="$JOBS" \
       "${epoch_flags[@]}" "${build_flags[@]}" \
       //common:kernel_aarch64_dist -- --dist_dir="$OUT"
-  [ -f "$OUT/Image" ] || die "no Image in $OUT"
+  check_image_sanity "$OUT/Image"
   strings "$OUT/Image" | grep '^Linux version [0-9]' | head -1 || true
 }
 
@@ -281,7 +296,7 @@ stage_gate(){
 }
 
 stage_pack(){
-  [ -f "$OUT/Image" ] || die "missing $OUT/Image (run build first)"
+  check_image_sanity "$OUT/Image"
   local rel; rel=$(strings "$OUT/Image" | sed -n '/^Linux version [0-9]/{s/^Linux version \([^ ]*\) .*/\1/p;q}' || true)
   [ -n "$rel" ] || die "could not extract Linux version string from $OUT/Image"
   local ver=dev

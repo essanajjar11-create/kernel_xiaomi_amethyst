@@ -1,0 +1,110 @@
+name: Validate tooling & workflows
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: Syntax, workflow & LF checks
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check shell script syntax (bash -n & sh -n)
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          bash_files=(scripts/*.sh tools/*.sh anykernel/anykernel.sh)
+          [ ${#bash_files[@]} -gt 0 ] || { echo "No shell scripts found"; exit 1; }
+          for f in "${bash_files[@]}"; do
+            echo "bash -n $f"
+            bash -n "$f"
+          done
+          for f in anykernel/anykernel.sh tools/zram_lz4.sh; do
+            echo "sh -n $f"
+            sh -n "$f"
+          done
+
+      - name: Check Python syntax (py_compile)
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          py_files=(tools/*.py)
+          [ ${#py_files[@]} -gt 0 ] || { echo "No Python scripts found under tools/"; exit 1; }
+          for f in "${py_files[@]}"; do
+            echo "py_compile $f"
+            python3 -m py_compile "$f"
+          done
+
+      - name: Validate workflow YAML & inline shell blocks
+        run: |
+          set -euo pipefail
+          if ! python3 -c 'import yaml' 2>/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq python3-yaml
+          fi
+          python3 - <<'PY'
+          import glob, re, subprocess, sys, yaml
+
+          wf_files = sorted(glob.glob(".github/workflows/*.yml") + glob.glob(".github/workflows/*.yaml"))
+          if not wf_files:
+              sys.exit("No workflow YAML files found")
+
+          expr_re = re.compile(r"\$\{\{.*?\}\}", re.S)
+          checked_runs = 0
+          for wf in wf_files:
+              print(f"yaml.safe_load {wf}")
+              with open(wf, "r", encoding="utf-8") as fh:
+                  data = yaml.safe_load(fh)
+              if not isinstance(data, dict) or not isinstance(data.get("jobs"), dict):
+                  sys.exit(f"{wf}: missing top-level jobs mapping")
+              for job_id, job in data["jobs"].items():
+                  if not isinstance(job, dict):
+                      continue
+                  for idx, step in enumerate(job.get("steps") or [], 1):
+                      if not isinstance(step, dict) or "run" not in step:
+                          continue
+                      shell = str(step.get("shell") or "bash").split()[0]
+                      if shell not in ("bash", "sh"):
+                          continue
+                      script = expr_re.sub("GH_EXPR", str(step["run"]))
+                      proc = subprocess.run([shell, "-n"], input=script, text=True, capture_output=True)
+                      if proc.returncode != 0:
+                          name = step.get("name", f"step #{idx}")
+                          sys.stderr.write(f"{wf} [{job_id} / {name}] ({shell} -n) failed:\n{proc.stderr}\n")
+                          sys.exit(1)
+                      checked_runs += 1
+          print(f"Validated {len(wf_files)} workflow(s), {checked_runs} inline shell block(s)")
+          PY
+
+      - name: Check pure LF line endings (no CRLF)
+        run: |
+          python3 - <<'PY'
+          import subprocess, sys
+
+          files = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\x00")
+          bad = []
+          checked = 0
+          for raw_path in files:
+              if not raw_path:
+                  continue
+              path = raw_path.decode("utf-8", errors="surrogateescape")
+              with open(path, "rb") as fh:
+                  data = fh.read()
+              if b"\x00" in data:
+                  continue
+              checked += 1
+              if b"\r" in data:
+                  bad.append(path)
+          if bad:
+              sys.stderr.write("CR (\\r) bytes found in tracked text files:\n")
+              for p in bad:
+                  sys.stderr.write(f"  - {p}\n")
+              sys.exit(1)
+          print(f"Verified pure LF across {checked} tracked text file(s)")
+          PY

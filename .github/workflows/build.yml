@@ -168,15 +168,21 @@ jobs:
         run: bash repo/scripts/build.sh setup_clang
 
       - name: Build
+        id: build
         run: |
+          start_ts=$(date +%s)
           ram_mb=$(awk '/^MemTotal:/ {printf "%d", ($2 / 1024) * 0.75}' /proc/meminfo)
           [ "${ram_mb:-0}" -ge 4096 ] || ram_mb=4096
           JOBS=$(nproc) \
           BAZEL_STARTUP_FLAGS="--host_jvm_args=-Xmx3g" \
           BAZEL_BUILD_FLAGS="--local_ram_resources=${ram_mb}" \
             bash repo/scripts/build.sh build
+          dur=$(( $(date +%s) - start_ts ))
+          printf 'duration_sec=%s\n' "$dur" >> "$GITHUB_OUTPUT"
+          printf 'duration_human=%dm %02ds\n' "$((dur / 60))" "$((dur % 60))" >> "$GITHUB_OUTPUT"
 
-      - name: KMI gate (stock HyperOS 3 module imports)
+      - name: KMI, .stg ABI & .config gates
+        id: gate
         run: bash repo/scripts/build.sh gate
 
       - name: Upload KMI mismatch report on failure
@@ -190,11 +196,69 @@ jobs:
           if-no-files-found: ignore
 
       - name: Package
+        id: pack
         run: |
           bash repo/scripts/build.sh pack
           mv "$DIST/SHA256SUMS" "$DIST/SHA256SUMS-${VARIANT_SLUG}.txt"
           [ -f "$DIST/config.txt" ] && mv "$DIST/config.txt" "$DIST/config-${VARIANT_SLUG}.txt"
           mv "$DIST/uname.txt" "$DIST/uname-${VARIANT_SLUG}.txt"
+
+      - name: Write job summary
+        if: always()
+        env:
+          BUILD_OUTCOME: ${{ steps.build.outcome }}
+          BUILD_DURATION: ${{ steps.build.outputs.duration_human }}
+          GATE_OUTCOME: ${{ steps.gate.outcome }}
+          PACK_OUTCOME: ${{ steps.pack.outcome }}
+        run: |
+          set -euo pipefail
+          rel="n/a"
+          if [ -s "$DIST/uname-${VARIANT_SLUG}.txt" ]; then
+            rel=$(tr -d '\r\n' < "$DIST/uname-${VARIANT_SLUG}.txt")
+          elif [ -f "$OUT/Image" ]; then
+            rel=$(strings "$OUT/Image" | sed -n '/^Linux version [0-9]/{s/^Linux version \([^ ]*\) .*/\1/p;q}' || true)
+            [ -n "$rel" ] || rel="n/a"
+          fi
+          img_sha="n/a"
+          if [ -f "$OUT/Image" ]; then
+            img_sha=$(sha256sum "$OUT/Image" | awk '{print $1}')
+          fi
+          zip_name="n/a"
+          zip_sha="n/a"
+          if [ -s "$DIST/SHA256SUMS-${VARIANT_SLUG}.txt" ]; then
+            zip_line=$(grep -m1 '\.zip$' "$DIST/SHA256SUMS-${VARIANT_SLUG}.txt" || true)
+            if [ -n "$zip_line" ]; then
+              zip_sha=$(printf '%s\n' "$zip_line" | awk '{print $1}')
+              zip_name=$(printf '%s\n' "$zip_line" | awk '{print $2}')
+            fi
+          fi
+          kmi_status="skipped"
+          if [ -f "$OUT/gate/mismatch.txt" ]; then
+            if [ ! -s "$OUT/gate/mismatch.txt" ]; then kmi_status="passed"; else kmi_status="failed"; fi
+          fi
+          stg_status="skipped"
+          if [ -f "$OUT/gate/stg_mismatch.txt" ]; then
+            if [ ! -s "$OUT/gate/stg_mismatch.txt" ]; then stg_status="passed"; else stg_status="failed"; fi
+          fi
+          cfg_status="skipped"
+          if [ "$GATE_OUTCOME" = "success" ]; then
+            cfg_status="passed"
+          elif [ -f "$OUT/gate/resolved.config" ]; then
+            cfg_status="failed"
+          fi
+          {
+            echo "### Sina Kernel Build Summary (\`${VARIANT_SLUG}\`, LTO: \`${LTO}\`)"
+            echo
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| Variant / Ref | \`${VARIANT_SLUG}\` (\`${KERNEL_REF}\`) |"
+            echo "| \`uname -r\` | \`${rel}\` |"
+            echo "| Build duration | \`${BUILD_DURATION:-n/a}\` (${BUILD_OUTCOME}) |"
+            echo "| Gates (KMI / \`.stg\` / \`.config\`) | ${kmi_status} / ${stg_status} / ${cfg_status} (overall: ${GATE_OUTCOME}) |"
+            echo "| \`Image\` SHA256 | \`${img_sha}\` |"
+            echo "| AnyKernel3 zip | \`${zip_name}\` |"
+            echo "| Zip SHA256 | \`${zip_sha}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
