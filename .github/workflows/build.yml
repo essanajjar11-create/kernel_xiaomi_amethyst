@@ -87,13 +87,28 @@ jobs:
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
           sudo docker image prune -af >/dev/null || true
-          df -h /
+          df -h / /mnt 2>/dev/null || df -h /
 
-      - name: Swap (full LTO links need memory)
+      - name: Swap & runner memory protection (full LTO)
         run: |
           sudo swapoff -a || true
-          sudo fallocate -l 16G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          swap_path=/swapfile2
+          if mountpoint -q /mnt 2>/dev/null; then
+            mnt_avail_gb=$(df -BG --output=avail /mnt | tail -n 1 | tr -dc '0-9')
+            if [ "${mnt_avail_gb:-0}" -ge 20 ]; then
+              swap_path=/mnt/swapfile
+            fi
+          fi
+          sudo rm -f /swapfile2 /mnt/swapfile 2>/dev/null || true
+          sudo fallocate -l 16G "$swap_path" && sudo chmod 600 "$swap_path" && sudo mkswap "$swap_path" && sudo swapon "$swap_path"
+          echo 1 | sudo tee /sys/module/zswap/parameters/enabled >/dev/null 2>&1 || true
+          sudo sysctl -w vm.swappiness=20 vm.vfs_cache_pressure=150 >/dev/null 2>&1 || true
+          for pid in $(pgrep -f 'Runner\.(Listener|Worker)' 2>/dev/null || true); do
+            echo -500 | sudo tee "/proc/$pid/oom_score_adj" >/dev/null 2>&1 || true
+          done
+          echo "Active swap: $swap_path"
           free -h
+          swapon --show
 
       - name: Install tools
         run: |
@@ -152,7 +167,13 @@ jobs:
         run: bash repo/scripts/build.sh setup_clang
 
       - name: Build
-        run: JOBS=$(nproc) bash repo/scripts/build.sh build
+        run: |
+          ram_mb=$(awk '/^MemTotal:/ {printf "%d", ($2 / 1024) * 0.75}' /proc/meminfo)
+          [ "${ram_mb:-0}" -ge 4096 ] || ram_mb=4096
+          JOBS=$(nproc) \
+          BAZEL_STARTUP_FLAGS="--host_jvm_args=-Xmx3g" \
+          BAZEL_BUILD_FLAGS="--local_ram_resources=${ram_mb}" \
+            bash repo/scripts/build.sh build
 
       - name: KMI gate (stock HyperOS 3 module imports)
         run: bash repo/scripts/build.sh gate
