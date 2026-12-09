@@ -29,7 +29,6 @@
 #define data3w	w5
 #define data4	x6
 #define data4w	w6
-#define tmp	x6
 #define src1end	x7
 #define src2end	x8
 
@@ -47,8 +46,6 @@ SYM_FUNC_START(__pi_memcmp)
 	add	src2end, src2, limit
 	cmp	limit, 32
 	b.ls	L(last_bytes)
-	cmp	limit, 160
-	b.hs	L(loop_align)
 	sub	limit, limit, 32
 
 	.p2align 4
@@ -68,7 +65,6 @@ L(loop32):
 	b.ne	L(return2)
 	add	src1, src1, 32
 	add	src2, src2, 32
-L(last64):
 	subs	limit, limit, 32
 	b.hi	L(loop32)
 
@@ -125,67 +121,6 @@ L(less2):
 	ldrb	data2w, [src2end, -1]
 	sub	result, data1w, data2w
 L(return_zero):
-	ret
-
-L(loop_align):
-	ldp	data1, data3, [src1, 16]
-	ldp	data2, data4, [src2, 16]
-	cmp	data1, data2
-	ccmp	data3, data4, 0, eq
-	b.ne	L(return2)
-
-	/* Align src2 and adjust src1, src2 and limit.  */
-	and	tmp, src2, 15
-	sub	tmp, tmp, 16
-	sub	src2, src2, tmp
-	add	limit, limit, tmp
-	sub	src1, src1, tmp
-	sub	limit, limit, 64 + 16
-
-	.p2align 4
-L(loop64):
-	ldr	q0, [src1, 16]
-	ldr	q1, [src2, 16]
-	subs	limit, limit, 64
-	ldr	q2, [src1, 32]
-	ldr	q3, [src2, 32]
-	eor	v0.16b, v0.16b, v1.16b
-	eor	v1.16b, v2.16b, v3.16b
-	ldr	q2, [src1, 48]
-	ldr	q3, [src2, 48]
-	umaxp	v0.16b, v0.16b, v1.16b
-	ldr	q4, [src1, 64]!
-	ldr	q5, [src2, 64]!
-	eor	v1.16b, v2.16b, v3.16b
-	eor	v2.16b, v4.16b, v5.16b
-	umaxp	v1.16b, v1.16b, v2.16b
-	umaxp	v0.16b, v0.16b, v1.16b
-	umaxp	v0.16b, v0.16b, v0.16b
-	fmov	tmp, d0
-	ccmp	tmp, 0, 0, hi
-	b.eq	L(loop64)
-
-	/* If equal, process last 1-64 bytes using scalar loop.  */
-	add	limit, limit, 64 + 16
-	cbz	tmp, L(last64)
-
-	/* Determine the 8-byte aligned offset of the first difference.  */
-#ifdef __AARCH64EB__
-	rev16	tmp, tmp
-#endif
-	rev	tmp, tmp
-	clz	tmp, tmp
-	bic	tmp, tmp, 7
-	sub	tmp, tmp, 48
-	ldr	data1, [src1, tmp]
-	ldr	data2, [src2, tmp]
-#ifndef __AARCH64EB__
-	rev	data1, data1
-	rev	data2, data2
-#endif
-	mov	result, 1
-	cmp	data1, data2
-	cneg	result, result, lo
 	ret
 SYM_FUNC_END(__pi_memcmp)
 SYM_FUNC_ALIAS_WEAK(memcmp, __pi_memcmp)
