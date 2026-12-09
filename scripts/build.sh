@@ -11,6 +11,7 @@
 #   scripts/build.sh all             build gate pack (setup and setup_clang are separate)
 #
 # env: TOP=~/SinaKernel/ws  OUT=$TOP/out/sina  DIST=$REPO/dist  JOBS=$(nproc)  LTO=full|thin|default
+#      BAZEL_STARTUP_FLAGS / BAZEL_BUILD_FLAGS  (optional extra tools/bazel startup & build flags)
 #      BRAND=Sina  ZIP_PREFIX=SinaKernel  (match localversion suffix -<BRAND>-v<ver>)
 #      CLANG_VERSION=<rNNNNNN>  (optional override for setup_clang; default read from build.config.constants)
 #      KERNEL_REPO / KERNEL_REF  (source for setup; branch, tag, or commit SHA; default `kernel`)
@@ -171,8 +172,15 @@ stage_setup_clang20(){ setup_clang r547379; }   # AOSP clang 20.0.0 (Android 16 
 stage_build(){
   say "build (lto=$LTO, jobs=$JOBS) -> $OUT"
   cd "$TOP"
-  local lto=(); [ "$LTO" = default ] || lto=(--lto="$LTO")
-  env -u BUILD_NUMBER tools/bazel run --config=stamp "${lto[@]}" --jobs="$JOBS" \
+  local lto=() startup=() build_flags=()
+  [ "$LTO" = default ] || lto=(--lto="$LTO")
+  if [ -n "${BAZEL_STARTUP_FLAGS:-}" ]; then
+    read -r -a startup <<< "$BAZEL_STARTUP_FLAGS" || true
+  fi
+  if [ -n "${BAZEL_BUILD_FLAGS:-}" ]; then
+    read -r -a build_flags <<< "$BAZEL_BUILD_FLAGS" || true
+  fi
+  env -u BUILD_NUMBER tools/bazel "${startup[@]}" run --config=stamp "${lto[@]}" --jobs="$JOBS" "${build_flags[@]}" \
       //common:kernel_aarch64_dist -- --dist_dir="$OUT"
   [ -f "$OUT/Image" ] || die "no Image in $OUT"
   strings "$OUT/Image" | grep '^Linux version [0-9]' | head -1 || true
