@@ -4,7 +4,7 @@
 #include <linux/kobject.h>
 #include <linux/sysfs.h>
 
-#define SINA_FEATURES "sukisu susfs bbr ntfs3 wlblock tune tmpfs_xattr net cifs ntsync bbg bbrv3 perf opt o2 lz4 fq clang20 wq_power_efficient lazy_rcu erofs_lz4_neon crypto_ce_neon droidspaces"
+#define SINA_FEATURES "sukisu susfs bbr ntfs3 wlblock tune tmpfs_xattr net cifs ntsync bbg bbrv3 perf opt o2 lz4 fq clang20 wq_power_efficient lazy_rcu erofs_lz4_neon crypto_ce_neon droidspaces nomount"
 
 static ssize_t version_show(struct kobject *k, struct kobj_attribute *a, char *buf)
 {
