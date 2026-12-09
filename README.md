@@ -6,6 +6,8 @@ It combines the [TechAmethyst](https://github.com/TheTechGuy69/techamethyst-kern
 
 The Android GKI KMI stays intact so Xiaomi's prebuilt HyperOS 3 vendor modules keep loading. Every build is gated against all 38,942 stock HyperOS 3 module imports (`tools/kmi_gate.sh`), all 8,888 full-GKI `.stg` symbols + Kleaf KMI violation checks (`tools/stg_abi_gate.py`), and post-build resolved `.config` verification (`tools/verify_config.py`).
 
+**Personal use:** This repository and its releases are maintained **strictly for personal use** and are provided as-is without support, feature request, or compatibility guarantees.
+
 > ⚠️ **Experimental.** A broken kernel can cause a boot loop. Keep a backup of your working `boot.img` and an unlocked bootloader before flashing.
 
 ## Device
