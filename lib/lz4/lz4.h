@@ -86,12 +86,13 @@ extern "C" {
 *  LZ4LIB_VISIBILITY :
 *  Control library symbols visibility.
 */
+/*
+ * Keep LZ4LIB_VISIBILITY empty in kernel builds: __attribute__((visibility("default")))
+ * alters genksyms CRCs for LZ4_compress_default (0x4f4d78c5) and LZ4_decompress_safe
+ * (0xc7c1107a) against android/abi_gki_aarch64.stg while kernel exports use EXPORT_SYMBOL().
+ */
 #ifndef LZ4LIB_VISIBILITY
-#if defined(__GNUC__) && (__GNUC__ >= 4)
-#define LZ4LIB_VISIBILITY __attribute__((visibility("default")))
-#else
 #define LZ4LIB_VISIBILITY
-#endif
 #endif
 #if defined(LZ4_DLL_EXPORT) && (LZ4_DLL_EXPORT == 1)
 #define LZ4LIB_API __declspec(dllexport) LZ4LIB_VISIBILITY
