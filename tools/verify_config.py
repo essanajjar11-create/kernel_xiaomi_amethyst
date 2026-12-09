@@ -36,6 +36,7 @@ REQUIRED_Y: tuple[str, ...] = (
     "CONFIG_WQ_POWER_EFFICIENT_DEFAULT",
     "CONFIG_NTSYNC",
     "CONFIG_ARM64_4K_PAGES",
+    "CONFIG_NOMOUNT",
 )
 
 REQUIRED_N: tuple[str, ...] = (
