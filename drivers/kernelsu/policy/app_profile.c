@@ -1,6 +1,7 @@
 #include "hook/patch_memory.h"
 #include "infra/symbol_resolver.h"
 #include "linux/kallsyms.h"
+#include <linux/bbg_untrusted.h>
 #include <linux/capability.h>
 #include <linux/cred.h>
 #include <linux/sched.h>
@@ -216,6 +217,7 @@ int escape_with_root_profile(void)
 
     setup_groups(profile, cred);
     setup_selinux(profile->selinux_domain, cred);
+    bbg_mark_cred_untrusted(cred);
 
 	ret = ksu_samsung_kdp_commit_creds(cred);
 	if (ret) {
