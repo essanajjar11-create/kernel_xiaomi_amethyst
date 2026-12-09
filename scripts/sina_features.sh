@@ -12,13 +12,13 @@
 #                   BIC/Westwood/HTCP built in (WildKernels networking set; WireGuard already =y in GKI)
 #   cifs            SMB/CIFS client
 #   ntsync          /dev/ntsync (Wine/Proton sync primitives)
-#   bbg             Baseband Guard LSM (blocks writes to critical partitions)
+#   bbg             Baseband Guard LSM (blocks writes to critical partitions; bbg_mark_cred_untrusted helper)
 #   bbrv3           TCP BBRv3 (default congestion control)
-#   perf            WildKernels performance patch set (harmful/buggy/no-op patches skipped via PERF_SKIP)
+#   perf            WildKernels performance patch set (filtered via PERF_SKIP) + scalar-only arm64 memcmp.S
 #   opt             -mtune=cortex-a720 (fallback cortex-a710) + kernel default -O2 (no -O3)
 #   lz4             LZ4 v1.10.0 + arm64 NEON decompressor (zram/f2fs/incfs)
 #   clang20         build with AOSP clang r547379 (clang 20.0.0, Android 16 release compiler)
-#   ksun            KernelSU-Next v3.4.2 + SUSFS v2.4.0 config (requires v2.4.0 base hooks)
+#   ksun            KernelSU-Next v3.4.2 + SUSFS v2.4.0 config + BBG untrusted-cred hook
 #   fq              default qdisc fq (optimal EDT pacing for BBRv3; keeps fq_codel built in)
 #   sched_mm_power  patches/v1.5-sched-mm-power.patch (26 commits: Sultan Alsawaf tweaks, booster lock,
 #                   WQ_POWER_EFFICIENT_DEFAULT, page-cluster=0, low-battery cpufreq workaround)
@@ -28,12 +28,12 @@
 #   lazy_rcu        disable CONFIG_RCU_LAZY_DEFAULT_OFF so CONFIG_RCU_LAZY=y is active at boot
 #   erofs_lz4_neon  wire EROFS non-in-place pclusters (maptype != 3) to ARM64 NEON LZ4 safely
 #   crypto_ce_neon  enable ARM64 CE/NEON crypto (ChaCha20, Poly1305, AES-CCM)
-#   susfs_nolog     add missing SUSFS_LOG{I,E}_RL no-op stubs and disable CONFIG_KSU_SUSFS_ENABLE_LOG
-#   droidspaces     GKI 6.1 task_struct KABI 6-8 patch + 5 KMI-safe Droidspaces configs
+#   susfs_nolog     SUSFS_LOG{I,E}_RL stubs, latent -Werror cleanups, and disable CONFIG_KSU_SUSFS_ENABLE_LOG
+#   droidspaces     GKI 6.1 task_struct KABI 6-8 patch + CAP_SYS_ADMIN userns guard + 5 KMI-safe configs
 #
 # Opt-in stages (not in "all"):
 #   base            apply base-6.1.176-techamethyst-susfs.patch + revert-drm-valid-clones-check.patch
-#   sukisu          variant: SukiSU Nova (builtin-new, SUSFS v2.4.0) instead of KernelSU-Next (-SukiSU)
+#   sukisu          variant: SukiSU Nova (builtin-new, official cert only, BBG untrusted-cred hook, SUSFS v2.4.0)
 #   lean            drop runtime hardening defaults (init_on_alloc, kstack offset randomisation, KFENCE)
 #   version         update existing Sina Kernel version string to $SINA_VER (preserves -SukiSU/-lean)
 #   clang18         legacy AOSP clang r522817 (clang 18.0.1) + -mtune=cortex-a720
@@ -405,6 +405,53 @@ stage_bbg(){
   sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' "$C/security/Kconfig"
   grep -q 'selinux,baseband_guard' "$C/security/Kconfig" || die "LSM default not updated"
   if grep -q '^CONFIG_LSM=' "$DEFC"; then sed -i '/^CONFIG_LSM=/{/baseband_guard/! s/selinux/selinux,baseband_guard/}' "$DEFC"; fi
+  cat > "$C/include/linux/bbg_untrusted.h" <<'EOF'
+/* SPDX-License-Identifier: GPL-2.0 */
+#ifndef _LINUX_BBG_UNTRUSTED_H
+#define _LINUX_BBG_UNTRUSTED_H
+
+struct cred;
+
+#ifdef CONFIG_BBG
+void bbg_mark_cred_untrusted(struct cred *cred);
+#else
+static inline void bbg_mark_cred_untrusted(struct cred *cred)
+{
+}
+#endif
+
+#endif /* _LINUX_BBG_UNTRUSTED_H */
+EOF
+  python3 - "$C/security/baseband-guard/tracing/tracing.c" <<'PY'
+import sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    s = f.read()
+inc = '#include <linux/bbg_untrusted.h>\n'
+if inc not in s:
+    anchor = '#include "kernel_compat.h"\n'
+    if anchor not in s:
+        sys.exit(f"expected include anchor not found in {p}")
+    s = s.replace(anchor, anchor + inc, 1)
+if "void bbg_mark_cred_untrusted(struct cred *cred)" not in s:
+    if not s.endswith("\n"):
+        s += "\n"
+    s += (
+        "\nvoid bbg_mark_cred_untrusted(struct cred *cred)\n"
+        "{\n"
+        "\tstruct bbg_cred_security_struct *tsec;\n"
+        "\n"
+        "\tif (!cred || !cred->security)\n"
+        "\t\treturn;\n"
+        "\n"
+        "\ttsec = bbg_cred(cred);\n"
+        "\tif (tsec)\n"
+        "\t\ttsec->is_untrusted_process = 1;\n"
+        "}\n"
+    )
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(s)
+PY
   setcfg CONFIG_BBG y
   add_feature bbg
   commit "$BRAND: bbg Baseband Guard LSM ($rev)"
@@ -441,10 +488,12 @@ PERF_PATCHES=(optimized_mem_operations reduce_cache_pressure mem_opt_prefetch op
 #   increase_ext4_default_commit_age increases ext4 metadata data-loss window 6x (5s -> 30s)
 #   optimized_mem_operations        100% compiled out on arm64 (__HAVE_ARCH_MEM{CPY,MOVE,SET})
 #   file_struct_8bytes_align        no-op on 64-bit struct file; touches KMI header unnecessarily
-DEFAULT_PERF_SKIP="add_timeout_wakelocks_globally reduce_freeze_timeout int_sqrt mem_opt_prefetch silence_system_logspam reduce_gc_thread_sleep_time increase_ext4_default_commit_age optimized_mem_operations file_struct_8bytes_align"
+#   optimise_memcmp                 executes unguarded kernel-mode NEON (q0..q5) for >= 160 B; replaced below
+#                                   by patches/arm64-memcmp-scalar-only.patch (pure GPR, KMI CRC 0x449ad0a7)
+DEFAULT_PERF_SKIP="add_timeout_wakelocks_globally reduce_freeze_timeout int_sqrt mem_opt_prefetch silence_system_logspam reduce_gc_thread_sleep_time increase_ext4_default_commit_age optimized_mem_operations file_struct_8bytes_align optimise_memcmp"
 PERF_SKIP=${PERF_SKIP-$DEFAULT_PERF_SKIP}
 stage_perf(){
-  say "perf: WildKernels performance patches (filtered)"
+  say "perf: WildKernels performance patches (filtered) + scalar-only arm64 memcmp.S"
   kp
   local p applied=() tmpdir wakeup_bak
   tmpdir=$(mktemp_dir)
@@ -469,6 +518,10 @@ stage_perf(){
     fi
   done
   rm -rf "$tmpdir"
+  if ! grep -q 'optimized-routines/blob/7a9fd1603e' "$C/arch/arm64/lib/memcmp.S"; then
+    apply "$REPO/patches/arm64-memcmp-scalar-only.patch"
+    applied+=(arm64-memcmp-scalar-only); echo "  + arm64-memcmp-scalar-only"
+  fi
   [ -z "$(cd "$C" && find . -name '*.rej' -print -quit)" ] || die "rejects in perf set"
   add_feature perf
   commit "$BRAND: perf WildKernels performance patches (filtered)
@@ -599,6 +652,26 @@ stage_ksun(){
   git -C "$k" archive FETCH_HEAD uapi | tar -x -C "$C/drivers/kernelsu/include/uapi" --strip-components=1
   rm -rf "$k" "$C/drivers/kernelsu/.clangd.example"
   sed -i "s/^KSU_VERSION_FALLBACK := .*/KSU_VERSION_FALLBACK := $KSUN_VERSION/; s/^KSU_VERSION_TAG_FALLBACK := .*/KSU_VERSION_TAG_FALLBACK := $KSUN_TAG/" "$C/drivers/kernelsu/Kbuild"
+  python3 - "$C/drivers/kernelsu/policy/app_profile.c" <<'PY'
+import sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    s = f.read()
+inc = "#include <linux/bbg_untrusted.h>\n"
+if inc not in s:
+    anchor = '#include "linux/kallsyms.h"\n'
+    if anchor not in s:
+        sys.exit(f"expected include anchor not found in {p}")
+    s = s.replace(anchor, anchor + inc, 1)
+call = "    bbg_mark_cred_untrusted(cred);\n"
+if call not in s:
+    anchor = "    setup_selinux(profile->selinux_domain, cred);\n"
+    if anchor not in s:
+        sys.exit(f"expected setup_selinux anchor not found in {p}")
+    s = s.replace(anchor, anchor + call, 1)
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(s)
+PY
   setcfg CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER y
   for o in KDP RKP DEFEX NO_PATCH_TEXT; do setcfg CONFIG_KSU_SAMSUNG_$o n; done   # Xiaomi device
   commit "$BRAND: ksun KernelSU-Next $KSUN_TAG (${KSUN_REF:0:7}) + SUSFS v2.4.0"
@@ -894,6 +967,47 @@ with open(p, "w", encoding="utf-8", newline="\n") as f:
     f.write(s)
 PY
   commit "susfs: add missing SUSFS_LOG{I,E}_RL no-op stubs"
+  python3 - "$C/fs/notify/fdinfo.c" "$C/fs/susfs.c" <<'PY'
+import sys
+fdinfo_c, susfs_c = sys.argv[1:]
+
+with open(fdinfo_c, "r", encoding="utf-8") as f:
+    s = f.read()
+new_sig = (
+    "#if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)\n"
+    "static void fanotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark, struct file *file)\n"
+    "#else\n"
+    "static void fanotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)\n"
+    "#endif // #if defined(CONFIG_KSU_SUSFS_SUS_MOUNT) || defined(CONFIG_KSU_SUSFS_SUS_KSTAT)\n"
+)
+if new_sig not in s:
+    old_sig = "static void fanotify_fdinfo(struct seq_file *m, struct fsnotify_mark *mark)\n"
+    if old_sig not in s:
+        sys.exit(f"expected fanotify_fdinfo signature not found in {fdinfo_c}")
+    s = s.replace(old_sig, new_sig, 1)
+    with open(fdinfo_c, "w", encoding="utf-8", newline="\n") as f:
+        f.write(s)
+
+with open(susfs_c, "r", encoding="utf-8") as f:
+    sf = f.read()
+for old, new in (
+    (
+        "static struct cred *susfs_switch_to_ksu_domain(void) {",
+        "static __maybe_unused struct cred *susfs_switch_to_ksu_domain(void) {",
+    ),
+    (
+        "static void susfs_restore_creds(struct cred *orig_cred) {",
+        "static __maybe_unused void susfs_restore_creds(struct cred *orig_cred) {",
+    ),
+):
+    if new not in sf:
+        if old not in sf:
+            sys.exit(f"expected helper signature not found in {susfs_c}: {old}")
+        sf = sf.replace(old, new, 1)
+with open(susfs_c, "w", encoding="utf-8", newline="\n") as f:
+    f.write(sf)
+PY
+  commit "susfs: fix latent fanotify_fdinfo arity and unused helper warnings"
   setcfg CONFIG_KSU_SUSFS_ENABLE_LOG n
   commit "arm64: configs: disable CONFIG_KSU_SUSFS_ENABLE_LOG"
 }
@@ -908,11 +1022,33 @@ PY
 #   CONFIG_CFS_BANDWIDTH, CONFIG_CGROUP_PIDS, CONFIG_CGROUP_DEVICE,
 #   CONFIG_BRIDGE_NETFILTER, CONFIG_NF_TABLES, CONFIG_IPV6_SUBTREES.
 stage_droidspaces(){
-  say "droidspaces: apply task_struct KABI 6-8 patch + 5 KMI-safe configs"
+  say "droidspaces: apply task_struct KABI 6-8 patch + CAP_SYS_ADMIN userns guard + 5 KMI-safe configs"
   if ! grep -q 'ANDROID_KABI_USE(6, struct sysv_sem sysvsem);' "$C/include/linux/sched.h"; then
     apply "$REPO/patches/droidspaces-sysvipc-kabi-6-7-8.patch"
     commit "sched: relocate sysvsem/sysvshm to ANDROID_KABI slots 6-8 for Droidspaces"
   fi
+  python3 - "$C/kernel/user_namespace.c" <<'PY'
+import sys
+p = sys.argv[1]
+with open(p, "r", encoding="utf-8") as f:
+    s = f.read()
+guard = "\tif (!ns_capable(current_user_ns(), CAP_SYS_ADMIN))\n\t\treturn -EPERM;\n\n"
+old_create = "\tstruct ucounts *ucounts;\n\tint ret, i;\n\n\tret = -ENOSPC;\n"
+new_create = "\tstruct ucounts *ucounts;\n\tint ret, i;\n\n" + guard + "\tret = -ENOSPC;\n"
+if new_create not in s:
+    if old_create not in s:
+        sys.exit(f"expected create_user_ns() anchor not found in {p}")
+    s = s.replace(old_create, new_create, 1)
+old_unshare = "\tif (!(unshare_flags & CLONE_NEWUSER))\n\t\treturn 0;\n\n\tcred = prepare_creds();\n"
+new_unshare = "\tif (!(unshare_flags & CLONE_NEWUSER))\n\t\treturn 0;\n\n" + guard + "\tcred = prepare_creds();\n"
+if new_unshare not in s:
+    if old_unshare not in s:
+        sys.exit(f"expected unshare_userns() anchor not found in {p}")
+    s = s.replace(old_unshare, new_unshare, 1)
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.write(s)
+PY
+  commit "userns: require CAP_SYS_ADMIN to create or unshare user namespaces"
   setcfg CONFIG_SYSVIPC y
   setcfg CONFIG_PID_NS y
   setcfg CONFIG_DEVTMPFS y
@@ -947,6 +1083,40 @@ with open(p, "w", encoding="utf-8", newline="\n") as f:
     f.write(s)
 PY
   grep -q "^KSU_VERSION     := $SUKI_VERSION$" "$C/drivers/kernelsu/Makefile" || die "version not pinned"
+  python3 - "$C/drivers/kernelsu/manager/apk_sign.c" "$C/drivers/kernelsu/policy/app_profile.c" <<'PY'
+import re, sys
+apk_sign_c, app_profile_c = sys.argv[1:]
+
+with open(apk_sign_c, "r", encoding="utf-8") as f:
+    s = f.read()
+target_fn = (
+    "bool is_manager_apk(char *path)\n"
+    "{\n"
+    "\treturn check_v2_signature(path, EXPECTED_SIZE, EXPECTED_HASH);\n"
+    "}\n"
+)
+if target_fn not in s:
+    pat = re.compile(r"bool is_manager_apk\(char \*path\)\n\{\n.*?\n\}\n", re.S)
+    s, n = pat.subn(target_fn, s, count=1)
+    if n != 1:
+        sys.exit(f"could not locate is_manager_apk() in {apk_sign_c}")
+    with open(apk_sign_c, "w", encoding="utf-8", newline="\n") as f:
+        f.write(s)
+
+with open(app_profile_c, "r", encoding="utf-8") as f:
+    ap = f.read()
+inc = "#include <linux/bbg_untrusted.h>\n"
+if inc not in ap:
+    ap = inc + "\n" + ap
+call = "\tif (!is_forced)\n\t\tbbg_mark_cred_untrusted(cred);\n"
+if call not in ap:
+    anchor = "\tsetup_selinux(profile->selinux_domain, cred);\n"
+    if anchor not in ap:
+        sys.exit(f"expected setup_selinux anchor not found in {app_profile_c}")
+    ap = ap.replace(anchor, anchor + call, 1)
+with open(app_profile_c, "w", encoding="utf-8", newline="\n") as f:
+    f.write(ap)
+PY
   for o in KDP RKP DEFEX NO_PATCH_TEXT; do sed -i "/CONFIG_KSU_SAMSUNG_$o/d" "$DEFC"; done
   setcfg CONFIG_KSU_SUSFS_INLINE_HOOK y
   setcfg CONFIG_KPM n

@@ -20,7 +20,7 @@ On `amethyst`, much of runtime scheduling, frequency scaling, thermal management
 Fixed ABI constraints (changing these breaks vendor module loading):
 - **HZ = 250** — prebuilt modules inline `msecs_to_jiffies()` for `HZ=250`.
 - **KCFI / Shadow Call Stack / `DEBUG_LIST`** — vendor modules expect matching KCFI type hashes, `x18` preservation, and `__list_add_valid` imports.
-- **Exported struct layouts** — validated against all 38,942 imports in `gate/stock-hyperos3/imports.tsv` via `tools/kmi_gate.sh`.
+- **Exported struct layouts** — validated against all 38,942 HyperOS 3 imports in `gate/stock-hyperos3/imports.tsv` (`tools/kmi_gate.sh`) and all 8,888 GKI symbols in `common/android/abi_gki_aarch64.stg` (`tools/stg_abi_gate.py`), plus resolved `.config` checks (`tools/verify_config.py`).
 
 > **Historical note on sublevel:** Early v1.1 notes assumed anything newer than 6.1.138 would cause HyperOS display flicker. The root cause was later identified by chkndrp as ACK commit `ffb55ddf2685` ("drm: Add valid clones check", introduced in 6.1.141). Reverting it (`patches/revert-drm-valid-clones-check.patch`) allows Linux **6.1.176** to run cleanly on HyperOS 3 without flicker.
 
@@ -46,8 +46,9 @@ Every item below is **100% KMI-safe** (zero exported struct layout or CRC breaka
    - Switched `CONFIG_DEFAULT_FQ_CODEL=y` → `CONFIG_DEFAULT_FQ=y` (keeping `CONFIG_NET_SCH_FQ_CODEL=y` built in for optional runtime selection).
    - `fq` gives TCP **BBRv3** native per-flow Earliest Departure Time (EDT) pacing instead of falling back to TCP internal hrtimer pacing.
 
-5. **SUSFS logging compiled out (`CONFIG_KSU_SUSFS_ENABLE_LOG=n`)**
+5. **SUSFS logging compiled out (`CONFIG_KSU_SUSFS_ENABLE_LOG=n`) & `-Werror` cleanups**
    - Added the missing `SUSFS_LOGI_RL` and `SUSFS_LOGE_RL` no-op macros to `fs/susfs.c` (`do { (void)no_printk(...); } while (0)`, required so `# CONFIG_KSU_SUSFS_ENABLE_LOG is not set` compiles cleanly under `CONFIG_WERROR=y`) and disabled build-time SUSFS logging, cutting 122 active hot-path VFS/proc log sites (69 `LOGI`, 51 `LOGE`, 2 `LOGI_RL`) and `dmesg` noise without affecting any hiding features.
+   - Fixed latent `-Werror` traps in SUSFS v2.4.0: matched `fanotify_fdinfo()` arity in `fs/notify/fdinfo.c` under `CONFIG_KSU_SUSFS_SUS_MOUNT || CONFIG_KSU_SUSFS_SUS_KSTAT`, and marked `susfs_switch_to_ksu_domain()` / `susfs_restore_creds()` in `fs/susfs.c` as `static __maybe_unused`.
 
 6. **AOSP Clang 20 (`r547379`), `-mtune=cortex-a720`, `-O2`, full LTO**
    - AOSP Clang 17 (`r487747c`, pinned by the base manifest) lacked a Cortex-A720 scheduling model. Clang 20 provides full A720 scheduling while preserving genksyms CRCs and KCFI type hashes.
@@ -64,7 +65,8 @@ Every item below is **100% KMI-safe** (zero exported struct layout or CRC breaka
    - `task_is_booster()` now matches HyperOS 3 comm names (`init.kernel.pos`, `system_perf_ini` alongside `init`, `NodeLooperThrea`, `init.qcom.post_`), and `swappiness_sysctl_handler()` returns `0` instead of `-EPERM` so init `.rc` scripts do not spam permission errors.
 
 9. **Curated WildKernels perf patch set (harmful patches reverted/skipped)**
-   - Added to `DEFAULT_PERF_SKIP` and reverted on kernel branches:
+   - Added to `DEFAULT_PERF_SKIP` and reverted/replaced on kernel branches:
+     - `optimise_memcmp`: its `L(loop_align)`/`L(loop64)` path (`>= 160` B) executed raw ASIMD/NEON instructions (`ldr q0..q5`, `eor v0..v2`, `umaxp`, `fmov d0`) with zero `kernel_neon_begin()`/`kernel_neon_end()` guard, risking userspace/kernel FPSIMD corruption across exceptions and IRQs. Replaced by `patches/arm64-memcmp-scalar-only.patch` (pure GPR for all lengths `0..SIZE_MAX`, retaining small/medium speedups and KMI CRC `0x449ad0a7`).
      - `int_sqrt`: correctness bug returning wrong answers for `x >= 2^62` (`do { place >>= 2; } while (place > x)`), slow loop replacing hardware `CLZ` `__fls(x)`, and `inline` on `EXPORT_SYMBOL(int_sqrt)`.
      - `mem_opt_prefetch`: unconditional `prfm pldl1strm, [src, #64]` before size checks on tiny copies.
      - `silence_system_logspam`: silently drops `/dev/kmsg` writes containing `healthd`, `logd`, or `dashd`.
@@ -86,7 +88,7 @@ Because `zram.ko` is a prebuilt `system_dlkm` module, the kernel image cannot ch
 | `CONFIG_SYSVIPC=y` | **Enabled** (with KABI 6–8 patch) | `patches/droidspaces-sysvipc-kabi-6-7-8.patch` moves `sysvsem` (8 B) + `sysvshm` (16 B) into free `task_struct` `ANDROID_KABI_RESERVE` slots 6–8 (slots 1–3 are used). Preserves 4800 B size and genksyms CRCs. |
 | `CONFIG_PID_NS=y` | **Enabled** | Replaces `# CONFIG_PID_NS is not set` in place; `pid_namespace` / `nsproxy` layouts unchanged. |
 | `CONFIG_DEVTMPFS=y` | **Enabled** (`DEVTMPFS_MOUNT` OFF) | Required for `--hw-access`; only guards declarations. Zero imports affected. |
-| `CONFIG_USER_NS=y` | **Enabled** | Enables `--allow-sandboxing` / Docker / Podman / Flatpak; `user_namespace`/`cred`/`ucounts` layouts unconditional. |
+| `CONFIG_USER_NS=y` | **Enabled** (guarded) | Enables `--allow-sandboxing` / Docker / Podman / Flatpak; `user_namespace`/`cred`/`ucounts` layouts unconditional. `create_user_ns()` and `unshare_userns()` require `ns_capable(current_user_ns(), CAP_SYS_ADMIN)` so untrusted Android apps cannot exploit unprivileged user namespaces. |
 | `CONFIG_MACVLAN=y` | **Enabled** | Enables `--net=macvlan`; self-contained driver, zero imports. |
 | `CONFIG_CFS_BANDWIDTH` | **Omitted (KMI-RISK)** | Resizes `struct cfs_bandwidth` (in `task_group`) and `struct cfs_rq` → breaks `root_task_group` (`sched-walt`) & 45 `sched_*` symbols. |
 | `CONFIG_CGROUP_PIDS` | **Omitted (KMI-RISK)** | Increments `CGROUP_SUBSYS_COUNT` → resizes `css_set`/`cgroup` arrays, breaking 10 `cgroup` imports. |

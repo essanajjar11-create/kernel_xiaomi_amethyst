@@ -4,7 +4,7 @@ GKI kernel for the **Redmi Note 14 Pro+ 5G (`amethyst`)**, SM7635 "volcano" (Sna
 
 It combines the [TechAmethyst](https://github.com/TheTechGuy69/techamethyst-kernel) base, the HyperOS display-flicker fix, curated [WildKernels](https://github.com/WildKernels/GKI_KernelSU_SUSFS) features, ARM64 NEON/CE accelerations, KMI-safe [Droidspaces](https://github.com/ravindu644/Droidspaces-OSS) container support, and SM7635 Clang 20 tuning — in both **KernelSU-Next** and **SukiSU Nova** variants.
 
-The Android GKI KMI stays intact so Xiaomi's prebuilt HyperOS 3 vendor modules keep loading. Every build is gated against all 38,942 stock module imports.
+The Android GKI KMI stays intact so Xiaomi's prebuilt HyperOS 3 vendor modules keep loading. Every build is gated against all 38,942 stock HyperOS 3 module imports (`tools/kmi_gate.sh`), all 8,888 full-GKI `.stg` symbols + Kleaf KMI violation checks (`tools/stg_abi_gate.py`), and post-build resolved `.config` verification (`tools/verify_config.py`).
 
 > ⚠️ **Experimental.** A broken kernel can cause a boot loop. Keep a backup of your working `boot.img` and an unlocked bootloader before flashing.
 
@@ -30,7 +30,7 @@ The Android GKI KMI stays intact so Xiaomi's prebuilt HyperOS 3 vendor modules k
 ## Features
 
 Inherited from TechAmethyst & upstream 6.1.176 base:
-- **SUSFS v2.4.0** (susfs4ksu `f76b81f`, priority-UID filter) — kernel logging disabled at build time (`CONFIG_KSU_SUSFS_ENABLE_LOG=n`) with missing `SUSFS_LOG{I,E}_RL` no-op stubs added
+- **SUSFS v2.4.0** (susfs4ksu `f76b81f`, priority-UID filter) — kernel logging disabled at build time (`CONFIG_KSU_SUSFS_ENABLE_LOG=n`) with missing `SUSFS_LOG{I,E}_RL` no-op stubs and latent `-Werror` cleanups (`fanotify_fdinfo` arity & `__maybe_unused` helpers)
 - HyperOS display-flicker fix (`patches/revert-drm-valid-clones-check.patch`)
 - NTFS3, wakelock blocker (`/sys/module/wakeup/parameters/ta_ws_block`), MGLRU
 
@@ -49,12 +49,12 @@ Sina Kernel v1.0 feature set (reproducible stage-by-stage via `scripts/sina_feat
 | `cpuidle_fix` | Fixes `__CPU_PM_CPU_IDLE_ENTER()` overwriting `need_resched()` `-1` return via `cpu_pm_enter()` |
 | `booster_fix` | Expands `task_is_booster()` to cover HyperOS 3 `init.kernel.pos` and `system_perf_ini`, returning `0` instead of `-EPERM` so init `.rc` logs stay clean |
 | `cpufreq_fix` | Uses `get_governor("walt")` directly during early boot instead of `cpufreq_parse_governor("walt")` (avoids spurious `request_module("cpufreq_walt")`) |
-| `perf` | Filtered WildKernels performance patches (reverts/skips buggy `int_sqrt`, `mem_opt_prefetch`, `silence_system_logspam`, `reduce_gc_thread_sleep_time`, `increase_ext4_default_commit_age`, and arm64 no-ops `optimized_mem_operations` / `file_struct_8bytes_align`) |
+| `perf` | Filtered WildKernels performance patches (skips/reverts buggy `int_sqrt`, `mem_opt_prefetch`, `silence_system_logspam`, `reduce_gc_thread_sleep_time`, `increase_ext4_default_commit_age`, arm64 no-ops `optimized_mem_operations` / `file_struct_8bytes_align`, and unguarded-NEON `optimise_memcmp`, replaced by scalar-only `patches/arm64-memcmp-scalar-only.patch`) |
 | `net` | IP sets (`ipset`), `xt_set` / `addrtype` / `recent` / `LOG`, IPv6 NAT + MASQUERADE, REJECT, CAKE, TTL/HL, connmark, BIC/Westwood/HTCP, WireGuard |
 | `misc` / `cifs` | tmpfs xattr + POSIX ACL; SMB/CIFS client |
 | `ntsync` | `/dev/ntsync` (Wine/Proton synchronization primitives) |
-| `bbg` | [Baseband Guard](https://github.com/vc-teahouse/Baseband-guard) LSM (blocks writes to critical modem/bootloader partitions) |
-| `ksun` / `sukisu` | KernelSU-Next v3.4.2 (`kernel`) or SukiSU Nova v3.0.0 (`kernel-sukisu`), both with SUSFS v2.4.0 |
+| `bbg` | [Baseband Guard](https://github.com/vc-teahouse/Baseband-guard) LSM (blocks writes to critical modem/bootloader partitions; marks root-escaped KSU creds untrusted via `bbg_mark_cred_untrusted()` to close in-process supercall bypasses) |
+| `ksun` / `sukisu` | KernelSU-Next v3.4.2 (`kernel`) or SukiSU Nova v3.0.0 (`kernel-sukisu`, manager cert allowlist trimmed to official `EXPECTED_SIZE`/`EXPECTED_HASH` only), both with SUSFS v2.4.0 |
 
 Opt-in build stage (not enabled in default builds):
 - `lean` — disables `CONFIG_INIT_ON_ALLOC_DEFAULT_ON`, `CONFIG_RANDOMIZE_KSTACK_OFFSET_DEFAULT`, and `CONFIG_KFENCE_SAMPLE_INTERVAL` (slightly faster syscalls/allocs, weaker hardening).
@@ -70,7 +70,7 @@ Sina Kernel v1.0 includes the KMI-safe Droidspaces patch and config set verified
   - `CONFIG_SYSVIPC=y`
   - `CONFIG_PID_NS=y`
   - `CONFIG_DEVTMPFS=y` (`CONFIG_DEVTMPFS_MOUNT` stays **off** for Android `/dev`)
-  - `CONFIG_USER_NS=y` (enables `--allow-sandboxing` / Docker / Podman / Flatpak)
+  - `CONFIG_USER_NS=y` (enables `--allow-sandboxing` / Docker / Podman / Flatpak; `create_user_ns()` and `unshare_userns()` are guarded by `ns_capable(current_user_ns(), CAP_SYS_ADMIN)` so untrusted Android apps cannot create unprivileged user namespaces)
   - `CONFIG_MACVLAN=y` (enables `--net=macvlan`)
 - **Intentionally omitted (KMI-RISK — would break prebuilt HyperOS 3 vendor modules):**
   - `CONFIG_CFS_BANDWIDTH` (`--cpus`) — resizes `task_group`/`cfs_rq`, breaking `sched-walt` & 45 `sched_*` symbols
@@ -92,10 +92,16 @@ Sina Kernel v1.0 includes the KMI-safe Droidspaces patch and config set verified
 - **Disabled SUSFS kernel logging** (`CONFIG_KSU_SUSFS_ENABLE_LOG=n`) after adding missing `SUSFS_LOG{I,E}_RL` no-op stubs
 - **Fixed kernel bugs inherited from upstream v1.5**:
   - Fixed `__CPU_PM_CPU_IDLE_ENTER()` clobbering `need_resched()` `-1` return
+  - Stripped raw unguarded kernel-mode NEON (`L(loop_align)`/`L(loop64)`) from `arch/arm64/lib/memcmp.S` (`patches/arm64-memcmp-scalar-only.patch`), retaining pure-GPR speedups and KMI CRC `0x449ad0a7`
   - Reverted WildKernels `int_sqrt` (wrong results for `x >= 2^62` and slower than hardware CLZ), `mem_opt_prefetch`, `silence_system_logspam`, `reduce_gc_thread_sleep_time`, `increase_ext4_default_commit_age`, `optimized_mem_operations`, and `file_struct_8bytes_align`
   - Refined `task_is_booster()` for HyperOS 3 (`init.kernel.pos`, `system_perf_ini`) and returned `0` instead of `-EPERM` (documented `vm_swappiness=100`)
   - Replaced `cpufreq_parse_governor("walt")` with `get_governor("walt")` in low-battery boot workaround
-- **Fixed & hardened tooling/CI**: LF `.gitattributes`, auto-detected Clang 20 (`setup_clang`) + cache in GitHub Actions, multi-variant CI matrix (`kernel` / `kernel-sukisu` / `both`), strict `amethyst` device check + dynamic banner in AnyKernel3, hardened `kmi_gate.sh` / `pack_boot.sh` / `mk_system_dlkm.sh` / `zram_lz4.sh`
+  - Fixed latent SUSFS v2.4.0 `-Werror` issues (`fanotify_fdinfo` arity under `SUS_MOUNT`/`SUS_KSTAT`, `__maybe_unused` on `susfs_switch_to_ksu_domain`/`susfs_restore_creds`)
+- **Security hardening**:
+  - Trimmed SukiSU Nova `is_manager_apk()` allowlist to official `EXPECTED_SIZE`/`EXPECTED_HASH` only (dropped public `dummy.keystore` and third-party fork certs)
+  - Guarded `create_user_ns()` and `unshare_userns()` with `ns_capable(current_user_ns(), CAP_SYS_ADMIN)` so untrusted apps cannot exploit `CONFIG_USER_NS=y`
+  - Added built-in `bbg_mark_cred_untrusted()` helper (`include/linux/bbg_untrusted.h`) called on KSU root escalation (gated `!is_forced` on SukiSU) to close BBG in-process supercall bypasses
+- **Fixed & hardened tooling/CI**: LF `.gitattributes`, companion full-GKI `.stg` ABI gate + Kleaf KMI violation check (`tools/stg_abi_gate.py`), post-build resolved `.config` verification gate (`tools/verify_config.py`) + Kleaf `bazel-bin/.../.config` lookup fix, reproducible `SOURCE_DATE_EPOCH` passed to Kleaf (`--action_env`), `repo sync` stall-protection (`http.lowSpeedLimit`/`http.lowSpeedTime`, `SYNC_NET_JOBS`, 4× retries), fast `push`/`pull_request` lint workflow (`.github/workflows/validate.yml`), ARM64 `Image` sanity check (`>= 6 MiB`), `$GITHUB_STEP_SUMMARY` build table, auto-detected Clang 20 (`setup_clang`) + cache in GitHub Actions, multi-variant CI matrix (`kernel` / `kernel-sukisu` / `both`), strict `amethyst` device check + dynamic banner in AnyKernel3, hardened `kmi_gate.sh` / `pack_boot.sh` / `mk_system_dlkm.sh` / `zram_lz4.sh`
 
 *(Upstream history before fork: BluedMC v1.5 moved to `-O2` and added the 26-commit `patches/v1.5-sched-mm-power.patch` series; v1.4 rebased to 6.1.176 with the DRM flicker revert, Clang 20, `fq_codel`, and SukiSU Nova; v1.3 updated KSUN v3.4.2 + SUSFS v2.4.0; v1.2 added LZ4 1.10 NEON.)*
 
@@ -160,7 +166,7 @@ scripts/build.sh all           # build -> KMI gate -> AnyKernel3 zip in dist/
 
 Useful environment variables:
 - `KERNEL_REF=kernel-sukisu` (or any branch, tag, or commit SHA)
-- `TOP=~/SinaKernel/ws` / `OUT=$TOP/out/sina` / `DIST=$PWD/dist`
+- `TOP=~/SinaKernel/ws` / `OUT=$TOP/out/sina` / `DIST=$PWD/dist` / `SYNC_NET_JOBS=4`
 - `LTO=thin` (faster builds) or `LTO=full` (default)
 - `BOOT_IMG=1` (also packs a fastboot `boot.img`; optional `BOOT_TEMPLATE=<rom_boot.img>`, `AVB_KEY=testkey|<pem>|""`)
 
@@ -170,7 +176,7 @@ Open **Actions → Build Sina Kernel → Run workflow**:
 - Pick `lto`: `full`, `thin`, or `default`
 - Optionally pass `release_tag` to create or update (via `--clobber`) a GitHub pre-release with all selected variants
 
-Clang downloads are cached via `actions/cache@v4` keyed on the auto-detected `CLANG_VERSION`. If the KMI gate fails, `mismatch.txt` is uploaded as an artifact automatically.
+Clang downloads are cached via `actions/cache@v4` keyed on the auto-detected `CLANG_VERSION`. Each build emits a `$GITHUB_STEP_SUMMARY` Markdown table (variant, `uname -r`, duration, gate statuses, `Image` & zip SHA256). If the KMI or `.stg` gate fails, `mismatch.txt` and `stg_mismatch.txt` are uploaded as artifacts automatically. Every `push` and `pull_request` also runs `.github/workflows/validate.yml` (`bash -n`, `sh -n`, `py_compile`, workflow YAML + inline bash lint, and pure LF checks).
 
 ### Reproducing / Adding Feature Commits
 `scripts/sina_features.sh` builds each feature as its own atomic commit:
@@ -181,11 +187,14 @@ SINA_VER=v1.0 scripts/sina_features.sh base all          # KernelSU-Next tree
 SINA_VER=v1.0 scripts/sina_features.sh base all sukisu   # SukiSU Nova variant
 ```
 
-### KMI Gate
-`tools/kmi_gate.sh` checks every symbol imported by the stock HyperOS 3 `.ko` modules (`gate/stock-hyperos3/`: `vendor_boot` 344, `vendor_dlkm` 311, `system_dlkm` 60 — 38,942 imports total) against the newly built `Module.symvers`. The saved TSV contains only symbol names, CRCs, and module names (no vendor code). To regenerate from extracted images:
-```bash
-tools/kmi_gate.sh --save gate/stock-hyperos3 vendor_boot=<dir> vendor_dlkm=<dir> system_dlkm=<dir>
-```
+### KMI, `.stg` ABI & `.config` Gates
+`scripts/build.sh gate` runs three consecutive verification gates before packaging:
+1. **`tools/kmi_gate.sh`** — checks every symbol imported by the stock HyperOS 3 `.ko` modules (`gate/stock-hyperos3/`: `vendor_boot` 344, `vendor_dlkm` 311, `system_dlkm` 60 — 38,942 imports total) against the newly built `Module.symvers`. The saved TSV contains only symbol names, CRCs, and module names (no vendor code). To regenerate from extracted images:
+   ```bash
+   tools/kmi_gate.sh --save gate/stock-hyperos3 vendor_boot=<dir> vendor_dlkm=<dir> system_dlkm=<dir>
+   ```
+2. **`tools/stg_abi_gate.py`** — parses all 8,888 defined `elf_symbol` entries in `common/android/abi_gki_aarch64.stg`, verifies every CRC numerically (`0x%08x`) against `Module.symvers`, and checks Kleaf's `kernel_aarch64_kmi_symbol_list_violations_checked` marker when `bazel-bin` is present.
+3. **`tools/verify_config.py`** — inspects the resolved Kleaf `.config` (`bazel-bin/common/kernel_aarch64_config/out_dir/.config`) to confirm every required Sina Kernel feature (and variant-specific SukiSU options) survived `olddefconfig` with exact expected values.
 
 ## Repository Layout
 
